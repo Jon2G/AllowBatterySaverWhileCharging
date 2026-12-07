@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Allow Battery Saver While Charging</string>
+    <string name="xposed_desc">Lets Battery Saver stay on while charging. Pair with the KernelSU/Magisk module for the 80% auto-off option.</string>
+</resources>

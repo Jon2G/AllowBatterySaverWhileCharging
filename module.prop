@@ -1,0 +1,11 @@
+id=AllowBatterySaverWhileCharging
+name=Allow Battery Saver While Charging
+version=v0.1.0
+versionCode=1
+author=Jon2G
+description=Keep Battery Saver on while charging. Default: auto-off above 80%. Optional: keep until you turn Battery Saver off. Requires LSPosed (System Framework).
+updateJson=https://raw.githubusercontent.com/Jon2G/AllowBatterySaverWhileCharging/main/update.json
+
+webuiIcon=icon.png
+actionIcon=icon.png
+

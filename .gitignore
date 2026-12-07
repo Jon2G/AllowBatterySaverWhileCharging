@@ -33,3 +33,9 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# Module packaging
+xposed-dist/
+xposed/local.properties
+out/
+

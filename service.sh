@@ -1,0 +1,171 @@
+#!/system/bin/sh
+# Magisk / KernelSU late-start service: charge-level policy for Battery Saver.
+# LSPosed hook allows BS while powered; this script applies the 80% / keep-until-manual policy.
+
+MODDIR="${0%/*}"
+PERSIT_DIR="/data/adb/AllowBatterySaverWhileCharging"
+CONFIG_FILE="$PERSIT_DIR/config"
+HOOK_CONFIG="/data/system/allowbatterysaverwhilecharging.conf"
+LOG_FILE="$PERSIT_DIR/service.log"
+PID_FILE="$PERSIT_DIR/service.pid"
+ARMED_FILE="$PERSIT_DIR/armed"
+MODULE_CONFIG="$MODDIR/config.prop"
+
+mkdir -p "$PERSIT_DIR"
+
+log() {
+    if [ -f "$LOG_FILE" ]; then
+        size=$(wc -c <"$LOG_FILE" 2>/dev/null || echo 0)
+        [ "$size" -gt 65536 ] && mv "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null
+    fi
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >>"$LOG_FILE"
+}
+
+ensure_key() {
+    key=$1
+    default=$2
+    if ! grep -q "^${key}=" "$CONFIG_FILE" 2>/dev/null; then
+        echo "${key}=${default}" >>"$CONFIG_FILE"
+    fi
+}
+
+ensure_config() {
+    if [ ! -f "$CONFIG_FILE" ]; then
+        if [ -f "$MODULE_CONFIG" ]; then
+            cp "$MODULE_CONFIG" "$CONFIG_FILE"
+        else
+            cat >"$CONFIG_FILE" <<'EOF'
+keep_until_manual_off=false
+auto_off_level=80
+lock_on_plugged_in=true
+lock_on_power=true
+EOF
+        fi
+    fi
+    ensure_key keep_until_manual_off false
+    ensure_key auto_off_level 80
+    ensure_key lock_on_plugged_in true
+    ensure_key lock_on_power true
+    # Mirror for LSPosed (system_server can read /data/system)
+    cp "$CONFIG_FILE" "$HOOK_CONFIG" 2>/dev/null
+    chmod 644 "$HOOK_CONFIG" 2>/dev/null
+    chown system:system "$HOOK_CONFIG" 2>/dev/null
+}
+
+cfg() {
+    sed -n "s/^${1}=//p" "$CONFIG_FILE" 2>/dev/null | tail -n 1
+}
+
+is_charging() {
+    dumpsys battery 2>/dev/null | awk '
+        /AC powered: true/ {c=1}
+        /USB powered: true/ {c=1}
+        /Wireless powered: true/ {c=1}
+        /Dock powered: true/ {c=1}
+        END { exit c ? 0 : 1 }'
+}
+
+battery_level() {
+    dumpsys battery 2>/dev/null | awk '/level:/{print $2; exit}'
+}
+
+bs_enabled() {
+    val=$(settings get global low_power 2>/dev/null)
+    [ "$val" = "1" ]
+}
+
+enable_bs() {
+    settings put global low_power 1 >/dev/null 2>&1
+    cmd power set-mode 1 >/dev/null 2>&1
+}
+
+disable_bs() {
+    cmd power set-mode 0 >/dev/null 2>&1
+    settings put global low_power 0 >/dev/null 2>&1
+}
+
+arm() { echo 1 >"$ARMED_FILE"; }
+disarm() { rm -f "$ARMED_FILE"; }
+is_armed() { [ -f "$ARMED_FILE" ]; }
+
+i=0
+while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 120 ]; do
+    sleep 2
+    i=$((i + 1))
+done
+sleep 5
+
+ensure_config
+echo $$ >"$PID_FILE"
+log "service start pid=$$"
+
+prev_bs=0
+bs_enabled && prev_bs=1
+# If BS is already on at boot, treat as armed
+[ "$prev_bs" -eq 1 ] && arm
+
+while true; do
+    if [ -f "$MODDIR/disable" ]; then
+        sleep 10
+        continue
+    fi
+
+    ensure_config
+    keep=$(cfg keep_until_manual_off)
+    [ -z "$keep" ] && keep=false
+    level_cut=$(cfg auto_off_level)
+    case "$level_cut" in
+        ''|*[!0-9]*) level_cut=80 ;;
+    esac
+
+    charging=0
+    is_charging && charging=1
+
+    now_bs=0
+    bs_enabled && now_bs=1
+
+    # User (or us) turned BS on → arm
+    if [ "$prev_bs" -eq 0 ] && [ "$now_bs" -eq 1 ]; then
+        arm
+        log "armed (Battery Saver enabled)"
+    fi
+
+    # User turned BS off → disarm and do not fight
+    if [ "$prev_bs" -eq 1 ] && [ "$now_bs" -eq 0 ]; then
+        disarm
+        log "disarmed (Battery Saver disabled)"
+        prev_bs=0
+        sleep 3
+        continue
+    fi
+
+    if is_armed && [ "$charging" -eq 1 ]; then
+        lvl=$(battery_level)
+        case "$lvl" in
+            ''|*[!0-9]*) lvl=0 ;;
+        esac
+
+        if [ "$keep" != "true" ] && [ "$lvl" -gt "$level_cut" ]; then
+            log "auto-off: charging level=$lvl > $level_cut"
+            disable_bs
+            disarm
+            prev_bs=0
+            sleep 5
+            continue
+        fi
+
+        # Stock may race and clear BS while charging; restore only if still armed
+        if [ "$now_bs" -eq 0 ]; then
+            log "re-enable: stock cleared BS while charging (armed)"
+            enable_bs
+            now_bs=1
+        fi
+    fi
+
+    prev_bs=$now_bs
+    if [ "$charging" -eq 1 ]; then
+        sleep 5
+    else
+        sleep 15
+    fi
+done

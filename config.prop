@@ -1,0 +1,4 @@
+keep_until_manual_off=false
+auto_off_level=80
+lock_on_plugged_in=true
+lock_on_power=true

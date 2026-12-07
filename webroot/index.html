@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Allow Battery Saver While Charging</title>
+  <style>
+    :root {
+      --bg: #f4f6f5;
+      --card: #ffffff;
+      --text: #14201a;
+      --muted: #5b6b63;
+      --accent: #1b7f5a;
+      --border: #d7e0db;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101413;
+        --card: #1a211e;
+        --text: #e8f0eb;
+        --muted: #9aada3;
+        --accent: #3dca92;
+        --border: #2a3530;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px 16px 40px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 4px;
+    }
+    .header img {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+    }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 20px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .row {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .row + .row { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+    .row-body { flex: 1; min-width: 0; }
+    .row-title { display: block; font-weight: 600; margin-bottom: 4px; }
+    .row-desc { display: block; color: var(--muted); font-size: 0.85rem; line-height: 1.35; }
+    .sw { position: relative; width: 48px; height: 28px; flex-shrink: 0; }
+    .sw input { opacity: 0; width: 0; height: 0; }
+    .track {
+      position: absolute; inset: 0; background: #9aa8a1; border-radius: 999px;
+      transition: 0.2s;
+    }
+    .thumb {
+      position: absolute; top: 3px; left: 3px; width: 22px; height: 22px;
+      background: #fff; border-radius: 50%; transition: 0.2s;
+    }
+    .sw input:checked + .track { background: var(--accent); }
+    .sw input:checked + .track .thumb { transform: translateX(20px); }
+    .status { font-size: 0.85rem; color: var(--muted); }
+    .group-title {
+      font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--muted); margin: 0 0 10px;
+    }
+    .warn {
+      display: none; background: #fff3cd; color: #664d03; border: 1px solid #ffe69c;
+      border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; font-size: 0.9rem;
+    }
+    .warn.show { display: block; }
+    @media (prefers-color-scheme: dark) {
+      .warn { background: #3d3416; color: #ffe8a3; border-color: #6b5a1e; }
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <img src="icon.svg" width="40" height="40" alt="">
+    <h1>Allow Battery Saver While Charging</h1>
+  </div>
+  <p class="sub">KernelSU / Magisk module options</p>
+
+  <div class="warn" id="rootwarn">Root bridge unavailable. Open this page from KernelSU / MMRL.</div>
+
+  <div class="card">
+    <p class="group-title">While charging</p>
+    <div class="row">
+      <div class="row-body">
+        <span class="row-title">Prevent disable on plugged-in</span>
+        <span class="row-desc">Block Android turning Battery Saver off because of the plug-in event. On by default.</span>
+      </div>
+      <label class="sw" aria-label="Prevent disable on plugged in">
+        <input type="checkbox" id="lock_plugged" disabled>
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-body">
+        <span class="row-title">Prevent disable on power</span>
+        <span class="row-desc">Hide powered state from Battery Saver auto-logic so charging alone does not clear it. On by default. Manual off and the 80% policy still work.</span>
+      </div>
+      <label class="sw" aria-label="Prevent disable on power">
+        <input type="checkbox" id="lock_power" disabled>
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="group-title">Auto-off policy</p>
+    <div class="row">
+      <div class="row-body">
+        <span class="row-title">Keep on until I turn Battery Saver off</span>
+        <span class="row-desc">
+          Off (default): while charging, Battery Saver turns off above 80%.<br>
+          On: stays enabled while charging until you disable Battery Saver yourself.
+        </span>
+      </div>
+      <label class="sw" aria-label="Keep until manual off">
+        <input type="checkbox" id="keep" disabled>
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+  </div>
+
+  <p class="status" id="status">Loading…</p>
+
+  <script>
+    const CONFIG = '/data/adb/AllowBatterySaverWhileCharging/config';
+    const HOOK = '/data/system/allowbatterysaverwhilecharging.conf';
+    const $ = (id) => document.getElementById(id);
+
+    function exec(cmd) {
+      return new Promise((resolve) => {
+        if (typeof ksu === 'undefined' || typeof ksu.exec !== 'function') {
+          $('rootwarn').classList.add('show');
+          resolve({ errno: -1, stdout: '', stderr: 'no root bridge' });
+          return;
+        }
+        const name = 'cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+        window[name] = (errno, stdout, stderr) => {
+          delete window[name];
+          resolve({ errno, stdout: stdout || '', stderr: stderr || '' });
+        };
+        try {
+          ksu.exec(cmd, '{}', name);
+        } catch (e) {
+          delete window[name];
+          resolve({ errno: -1, stdout: '', stderr: String(e) });
+        }
+      });
+    }
+
+    async function cfgGet(key, fallback) {
+      const r = await exec(`sed -n 's/^${key}=//p' ${CONFIG} 2>/dev/null | tail -n1`);
+      const val = (r.stdout || '').trim();
+      return val || fallback;
+    }
+
+    async function cfgSet(key, value) {
+      await exec(`mkdir -p /data/adb/AllowBatterySaverWhileCharging; touch ${CONFIG}; if grep -q '^${key}=' ${CONFIG} 2>/dev/null; then sed -i 's/^${key}=.*/${key}=${value}/' ${CONFIG}; else echo ${key}=${value} >> ${CONFIG}; fi; cp ${CONFIG} ${HOOK}; chmod 644 ${HOOK}; chown system:system ${HOOK}`);
+    }
+
+    async function load() {
+      const keep = (await cfgGet('keep_until_manual_off', 'false')) === 'true';
+      const plugged = (await cfgGet('lock_on_plugged_in', 'true')) !== 'false';
+      const power = (await cfgGet('lock_on_power', 'true')) !== 'false';
+      const level = await cfgGet('auto_off_level', '80');
+
+      $('keep').checked = keep;
+      $('lock_plugged').checked = plugged;
+      $('lock_power').checked = power;
+      $('keep').disabled = false;
+      $('lock_plugged').disabled = false;
+      $('lock_power').disabled = false;
+
+      const parts = [];
+      parts.push(plugged ? 'block plug-in off' : 'allow plug-in off');
+      parts.push(power ? 'block power auto-off' : 'allow power auto-off');
+      parts.push(keep ? 'keep until manual off' : `auto-off above ${level}%`);
+      $('status').textContent = 'Mode: ' + parts.join(' · ');
+    }
+
+    async function bind(id, key) {
+      $(id).addEventListener('change', async (e) => {
+        $(id).disabled = true;
+        await cfgSet(key, e.target.checked ? 'true' : 'false');
+        $(id).disabled = false;
+        await load();
+      });
+    }
+
+    bind('keep', 'keep_until_manual_off');
+    bind('lock_plugged', 'lock_on_plugged_in');
+    bind('lock_power', 'lock_on_power');
+    load();
+  </script>
+</body>
+</html>
