@@ -1,7 +1,7 @@
 id=AllowBatterySaverWhileCharging
 name=Allow Battery Saver While Charging
-version=v0.3.1
-versionCode=4
+version=v0.3.2
+versionCode=5
 author=Jon2G
 description=Keep Battery Saver on while charging; unlock Settings + QS; optional AOD during BS; yellow-green battery tint when charging + BS. Requires LSPosed (System Framework + Settings + SystemUI).
 updateJson=https://raw.githubusercontent.com/Jon2G/AllowBatterySaverWhileCharging/main/update.json

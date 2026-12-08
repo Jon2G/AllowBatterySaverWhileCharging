@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Legacy Xposed: declare system_server as "android" so LSPosed shows it under
+         Module recommended → System Framework (manager swaps android↔system for legacy). -->
     <string-array name="xposed_scope">
-        <item>system</item>
+        <item>android</item>
         <item>com.android.settings</item>
         <item>com.android.systemui</item>
     </string-array>

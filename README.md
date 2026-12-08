@@ -21,7 +21,7 @@ Manual off always wins; the module does not force Battery Saver back on until yo
 
 - Root: **KernelSU Next** (or Magisk)
 - **LSPosed** (e.g. Zygisk / ReZygisk + LSPosed) with scope:
-  - **System Framework** (`system`) — keep BS on while charging
+  - **System Framework** (shown as recommended when the module’s `xposedscope` is read; legacy APK lists `android` for system_server)
   - **Settings** (`com.android.settings`) — unlock Settings toggle while plugged in
   - **SystemUI** (`com.android.systemui`) — unlock Control Center / QS tile while plugged in
 - Tested target: Pixel 11 Pro XL (`kodiak`), Android 17
@@ -43,15 +43,15 @@ cd xposed && ./gradlew :app:assembleRelease && cd ..
 
 # Module zip (signs APK + packs Magisk/KSU zip)
 OUT_DIR=./out ./scripts/pack-module.sh
-# → out/AllowBatterySaverWhileCharging-v0.3.1.zip
+# → out/AllowBatterySaverWhileCharging-v0.3.2.zip
 ```
 
 ### GitHub Release
 
-1. Ensure `module.prop` `version` / `versionCode` match the tag (e.g. `v0.3.1`).
+1. Ensure `module.prop` `version` / `versionCode` match the tag (e.g. `v0.3.2`).
 2. Push `main`, then either:
-   - **Actions → Release module → Run workflow** with tag `v0.3.1`, or
-   - `git tag v0.3.1 && git push origin v0.3.1`
+   - **Actions → Release module → Run workflow** with tag `v0.3.2`, or
+   - `git tag v0.3.2 && git push origin v0.3.2`
 3. The workflow builds the LSPosed APK, packs the Magisk zip, and publishes a GitHub Release asset.
 
 ## Config

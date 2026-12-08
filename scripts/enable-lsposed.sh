@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Register the LSPosed module with System Framework + Settings + SystemUI.
+# Scope DB uses "system" for system_server injection; APK xposedscope uses "android" (legacy
+# naming) so the manager "Module recommended" list includes System Framework.
 # Prefer PackageManager /data/app path (Magisk-only apk_path often fails to inject).
 set -euo pipefail
 SERIAL="${1:-$(adb get-serialno)}"
