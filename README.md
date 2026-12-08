@@ -43,15 +43,15 @@ cd xposed && ./gradlew :app:assembleRelease && cd ..
 
 # Module zip (signs APK + packs Magisk/KSU zip)
 OUT_DIR=./out ./scripts/pack-module.sh
-# → out/AllowBatterySaverWhileCharging-v0.3.2.zip
+# → out/AllowBatterySaverWhileCharging-v0.3.3.zip
 ```
 
 ### GitHub Release
 
-1. Ensure `module.prop` `version` / `versionCode` match the tag (e.g. `v0.3.2`).
+1. Ensure `module.prop` `version` / `versionCode` match the tag (e.g. `v0.3.3`).
 2. Push `main`, then either:
-   - **Actions → Release module → Run workflow** with tag `v0.3.2`, or
-   - `git tag v0.3.2 && git push origin v0.3.2`
+   - **Actions → Release module → Run workflow** with tag `v0.3.3`, or
+   - `git tag v0.3.3 && git push origin v0.3.3`
 3. The workflow builds the LSPosed APK, packs the Magisk zip, and publishes a GitHub Release asset.
 
 ## Config

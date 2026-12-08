@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-08
+
+### Fixed
+- QS Battery Saver tile unlock while charging (clear `isPluggedIn` on Compose models + force legacy tile state)
+- Status-bar `#9ACD32` tint when charging + Battery Saver (track via BatteryController; override PowerSave fill)
+
 ## [0.3.2] - 2026-12-08
 
 ### Fixed
@@ -52,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent disable on plugged-in / on power (defaults on)
 - Module WebUI, icon, and flashable zip packaging
 
-[Unreleased]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.0

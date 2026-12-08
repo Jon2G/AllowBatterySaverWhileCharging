@@ -59,6 +59,11 @@ public class MainHook implements IXposedHookLoadPackage {
     private volatile boolean chargingAndPowerSave = false;
     private volatile long composeTintColor = 0L;
     private volatile boolean composeTintResolved = false;
+    private volatile long originalDarkPowerSaveFill = 0L;
+    private volatile long originalLightPowerSaveFill = 0L;
+    private volatile boolean powerSaveFillCaptured = false;
+    private Class<?> darkPowerSaveClass;
+    private Class<?> lightPowerSaveClass;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -436,7 +441,7 @@ public class MainHook implements IXposedHookLoadPackage {
         Class<?> tileBase = XposedHelpers.findClassIfExists(
                 "com.android.systemui.qs.tiles.BatterySaverTile", cl);
 
-        XC_MethodHook clearPluggedIn = new XC_MethodHook() {
+        XC_MethodHook clearPluggedInBefore = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 try {
@@ -446,9 +451,32 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         };
 
+        XC_MethodHook forceStateAfter = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    Object booleanState = param.args.length > 0 ? param.args[0] : null;
+                    if (booleanState == null) {
+                        return;
+                    }
+                    int s = XposedHelpers.getIntField(booleanState, "state");
+                    if (s != 0) {
+                        return;
+                    }
+                    boolean powerSave = XposedHelpers.getBooleanField(param.thisObject, "mPowerSave");
+                    XposedHelpers.setIntField(booleanState, "state", powerSave ? 2 : 1);
+                    XposedHelpers.setBooleanField(booleanState, "value", powerSave);
+                    log("Legacy QS: forced state away from UNAVAILABLE (powerSave=" + powerSave + ")");
+                } catch (Throwable t) {
+                    log("Legacy QS forceState failed: " + t);
+                }
+            }
+        };
+
         if (tileGoogle != null) {
             try {
-                XposedBridge.hookAllMethods(tileGoogle, "handleUpdateState", clearPluggedIn);
+                XposedBridge.hookAllMethods(tileGoogle, "handleUpdateState", clearPluggedInBefore);
+                XposedBridge.hookAllMethods(tileGoogle, "handleUpdateState", forceStateAfter);
                 log("hooked BatterySaverTileGoogle.handleUpdateState");
             } catch (Throwable t) {
                 log("BatterySaverTileGoogle.handleUpdateState failed: " + t);
@@ -459,7 +487,8 @@ public class MainHook implements IXposedHookLoadPackage {
 
         if (tileBase != null) {
             try {
-                XposedBridge.hookAllMethods(tileBase, "handleUpdateState", clearPluggedIn);
+                XposedBridge.hookAllMethods(tileBase, "handleUpdateState", clearPluggedInBefore);
+                XposedBridge.hookAllMethods(tileBase, "handleUpdateState", forceStateAfter);
                 log("hooked BatterySaverTile.handleUpdateState");
             } catch (Throwable t) {
                 log("BatterySaverTile.handleUpdateState: " + t.getMessage());
@@ -487,7 +516,6 @@ public class MainHook implements IXposedHookLoadPackage {
                             if (state != null) {
                                 int s = XposedHelpers.getIntField(state, "state");
                                 if (s == 0) {
-                                    // UNAVAILABLE — allow click by forcing INACTIVE visually for the gate
                                     XposedHelpers.setIntField(state, "state", 1);
                                 }
                             }
@@ -509,8 +537,40 @@ public class MainHook implements IXposedHookLoadPackage {
         hookModelIsPluggedInFalse(cl,
                 "com.android.systemui.qs.tiles.impl.battery.domain.model.BatterySaverTileModel$Extreme");
 
+        // Field writes bypass isPluggedIn() hooks — clear on model construction.
+        hookClearModelPluggedField(cl,
+                "com.android.systemui.qs.tiles.impl.battery.domain.interactor.BatterySaverTileDataInteractor$tileData$1");
+        hookClearModelPluggedField(cl,
+                "com.google.android.systemui.qs.tiles.impl.battery.domain.interactor.BatterySaverTileDataInteractorGoogle$tileData$1");
+
         hookComposeQsMapper(cl);
         hookComposeQsUserAction(cl);
+    }
+
+    private void hookClearModelPluggedField(ClassLoader cl, String className) {
+        Class<?> clazz = XposedHelpers.findClassIfExists(className, cl);
+        if (clazz == null) {
+            log(className + " not found");
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(clazz, "invokeSuspend", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object model = param.getResult();
+                    if (model == null) {
+                        return;
+                    }
+                    try {
+                        XposedHelpers.setBooleanField(model, "isPluggedIn", false);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            log("hooked " + className + " → clear isPluggedIn field");
+        } catch (Throwable t) {
+            log(className + " clear-plugged hook failed: " + t);
+        }
     }
 
     private void hookComposeQsMapper(ClassLoader cl) {
@@ -523,6 +583,18 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         try {
             XposedBridge.hookAllMethods(lambda, "invoke", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    // Kotlin often reads the isPluggedIn field; clear before map.
+                    try {
+                        Object model = XposedHelpers.getObjectField(param.thisObject, "f$1");
+                        if (model != null) {
+                            XposedHelpers.setBooleanField(model, "isPluggedIn", false);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.args == null || param.args.length == 0 || param.args[0] == null) {
@@ -544,23 +616,20 @@ public class MainHook implements IXposedHookLoadPackage {
                                 cl);
                         Object unavailable = XposedHelpers.getStaticObjectField(activationClass, "UNAVAILABLE");
                         Object current = XposedHelpers.getObjectField(builder, "activationState");
-                        if (current == null || !current.equals(unavailable)) {
-                            // Still force clickable actions if plugged-in path left LONG_CLICK-only
-                            Object actions = XposedHelpers.getObjectField(builder, "supportedActions");
-                            if (actions instanceof Set) {
-                                @SuppressWarnings("unchecked")
-                                Set<Object> set = (Set<Object>) actions;
-                                Class<?> userAction = XposedHelpers.findClass(
-                                        "com.android.systemui.qs.tiles.base.shared.model.QSTileState$UserAction",
-                                        cl);
-                                Object click = XposedHelpers.getStaticObjectField(userAction, "CLICK");
-                                if (!set.contains(click)) {
-                                    unlockMapperBuilder(builder, model, cl);
-                                }
-                            }
-                            return;
+                        Object actions = XposedHelpers.getObjectField(builder, "supportedActions");
+                        boolean needsUnlock = current != null && current.equals(unavailable);
+                        if (!needsUnlock && actions instanceof Set) {
+                            @SuppressWarnings("unchecked")
+                            Set<Object> set = (Set<Object>) actions;
+                            Class<?> userAction = XposedHelpers.findClass(
+                                    "com.android.systemui.qs.tiles.base.shared.model.QSTileState$UserAction",
+                                    cl);
+                            Object click = XposedHelpers.getStaticObjectField(userAction, "CLICK");
+                            needsUnlock = !set.contains(click);
                         }
-                        unlockMapperBuilder(builder, model, cl);
+                        if (needsUnlock) {
+                            unlockMapperBuilder(builder, model, cl);
+                        }
                     } catch (Throwable t) {
                         log("mapper afterHook failed: " + t);
                     }
@@ -624,13 +693,25 @@ public class MainHook implements IXposedHookLoadPackage {
                             && !action.getClass().getSimpleName().equals("Click")) {
                         return;
                     }
-                    boolean plugged;
+                    boolean plugged = false;
                     try {
-                        plugged = (Boolean) XposedHelpers.callMethod(data, "isPluggedIn");
-                    } catch (Throwable t) {
-                        return;
+                        plugged = XposedHelpers.getBooleanField(data, "isPluggedIn");
+                    } catch (Throwable ignored) {
+                        try {
+                            plugged = (Boolean) XposedHelpers.callMethod(data, "isPluggedIn");
+                        } catch (Throwable t) {
+                            return;
+                        }
                     }
-                    if (!plugged) {
+                    // Always run toggle while charging; field may already be cleared by mapper hooks.
+                    if (!plugged && !reallyPowered) {
+                        try {
+                            Object bc = XposedHelpers.getObjectField(param.thisObject, "batteryController");
+                            plugged = XposedHelpers.getBooleanField(bc, "mPluggedIn");
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (!plugged && !reallyPowered) {
                         return; // stock path OK
                     }
                     try {
@@ -699,7 +780,7 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** Belt-and-suspenders: force mAodPowerSave false when option is on. */
+    /** Belt-and-suspenders: force mAodPowerSave false when option is on; track plug+BS for tint. */
     private void hookSystemUiAodPowerSave(ClassLoader cl) {
         Class<?> ctrl = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.policy.BatteryControllerImpl", cl);
@@ -707,24 +788,41 @@ public class MainHook implements IXposedHookLoadPackage {
             log("BatteryControllerImpl not found");
             return;
         }
-        try {
-            XposedBridge.hookAllMethods(ctrl, "updatePowerSave", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    reloadConfig(false);
-                    if (!allowAodDuringBatterySaver) {
-                        return;
-                    }
+        XC_MethodHook syncTintFromController = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                reloadConfig(false);
+                try {
+                    boolean plugged = XposedHelpers.getBooleanField(param.thisObject, "mPluggedIn");
+                    boolean powerSave = XposedHelpers.getBooleanField(param.thisObject, "mPowerSave");
+                    reallyPowered = plugged;
+                    setChargingAndPowerSave(plugged && powerSave);
+                } catch (Throwable ignored) {
+                }
+                if (allowAodDuringBatterySaver) {
                     try {
                         XposedHelpers.setBooleanField(param.thisObject, "mAodPowerSave", false);
                     } catch (Throwable ignored) {
                     }
                 }
-            });
-            log("hooked BatteryControllerImpl.updatePowerSave (AOD)");
+            }
+        };
+        try {
+            XposedBridge.hookAllMethods(ctrl, "updatePowerSave", syncTintFromController);
+            XposedBridge.hookAllMethods(ctrl, "onReceive", syncTintFromController);
+            log("hooked BatteryControllerImpl updatePowerSave/onReceive (AOD + tint track)");
         } catch (Throwable t) {
-            log("AOD SystemUI hook failed: " + t);
+            log("BatteryControllerImpl hook failed: " + t);
         }
+    }
+
+    private void setChargingAndPowerSave(boolean enabled) {
+        if (chargingAndPowerSave == enabled) {
+            return;
+        }
+        chargingAndPowerSave = enabled;
+        applyPowerSaveFillOverride(enabled);
+        log("tint charging∧BS=" + enabled);
     }
 
     /** Tint status-bar battery `#9ACD32` when charging ∧ Battery Saver. */
@@ -740,15 +838,11 @@ public class MainHook implements IXposedHookLoadPackage {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
+                            // combine(isCharging, isPowerSave, …)
                             boolean charging = XposedHelpers.getBooleanField(param.thisObject, "Z$0");
                             boolean powerSave = XposedHelpers.getBooleanField(param.thisObject, "Z$1");
-                            chargingAndPowerSave = charging && powerSave;
-                        } catch (Throwable t) {
-                            Object result = param.getResult();
-                            // Fallback: PowerSave result alone does not imply charging
-                            if (result != null && result.toString().contains("PowerSave")) {
-                                // leave previous flag
-                            }
+                            setChargingAndPowerSave(charging && powerSave);
+                        } catch (Throwable ignored) {
                         }
                     }
                 });
@@ -760,16 +854,79 @@ public class MainHook implements IXposedHookLoadPackage {
             log("BatteryInteractor$batteryAttributionType$1 not found");
         }
 
-        hookPowerSaveFill(cl,
-                "com.android.systemui.statusbar.pipeline.battery.shared.ui.BatteryColors$DarkTheme$PowerSave");
-        hookPowerSaveFill(cl,
-                "com.android.systemui.statusbar.pipeline.battery.shared.ui.BatteryColors$LightTheme$PowerSave");
+        darkPowerSaveClass = XposedHelpers.findClassIfExists(
+                "com.android.systemui.statusbar.pipeline.battery.shared.ui.BatteryColors$DarkTheme$PowerSave",
+                cl);
+        lightPowerSaveClass = XposedHelpers.findClassIfExists(
+                "com.android.systemui.statusbar.pipeline.battery.shared.ui.BatteryColors$LightTheme$PowerSave",
+                cl);
+        captureOriginalPowerSaveFills();
+        hookPowerSaveFill(cl, darkPowerSaveClass);
+        hookPowerSaveFill(cl, lightPowerSaveClass);
+
+        // Also retint when color profile selects PowerSave while we are charging+BS.
+        Class<?> colorProfileLambda = XposedHelpers.findClassIfExists(
+                "com.android.systemui.statusbar.pipeline.battery.ui.viewmodel.BatteryViewModel$_colorProfile$1",
+                cl);
+        if (colorProfileLambda != null) {
+            try {
+                XposedBridge.hookAllMethods(colorProfileLambda, "invokeSuspend", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!chargingAndPowerSave) {
+                            return;
+                        }
+                        applyPowerSaveFillOverride(true);
+                    }
+                });
+                log("hooked BatteryViewModel$_colorProfile$1.invokeSuspend");
+            } catch (Throwable t) {
+                log("colorProfile tint hook failed: " + t);
+            }
+        }
     }
 
-    private void hookPowerSaveFill(ClassLoader cl, String className) {
-        Class<?> clazz = XposedHelpers.findClassIfExists(className, cl);
+    private void captureOriginalPowerSaveFills() {
+        if (powerSaveFillCaptured) {
+            return;
+        }
+        try {
+            if (darkPowerSaveClass != null) {
+                originalDarkPowerSaveFill = XposedHelpers.getStaticLongField(darkPowerSaveClass, "fill");
+            }
+            if (lightPowerSaveClass != null) {
+                originalLightPowerSaveFill = XposedHelpers.getStaticLongField(lightPowerSaveClass, "fill");
+            }
+            powerSaveFillCaptured = true;
+            log("captured PowerSave fill dark=" + Long.toHexString(originalDarkPowerSaveFill)
+                    + " light=" + Long.toHexString(originalLightPowerSaveFill));
+        } catch (Throwable t) {
+            log("capture PowerSave fill failed: " + t);
+        }
+    }
+
+    private void applyPowerSaveFillOverride(boolean tint) {
+        resolveComposeTintColor(null);
+        if (!composeTintResolved || composeTintColor == 0L) {
+            return;
+        }
+        captureOriginalPowerSaveFills();
+        try {
+            if (darkPowerSaveClass != null) {
+                XposedHelpers.setStaticLongField(darkPowerSaveClass, "fill",
+                        tint ? composeTintColor : originalDarkPowerSaveFill);
+            }
+            if (lightPowerSaveClass != null) {
+                XposedHelpers.setStaticLongField(lightPowerSaveClass, "fill",
+                        tint ? composeTintColor : originalLightPowerSaveFill);
+            }
+        } catch (Throwable t) {
+            log("applyPowerSaveFillOverride failed: " + t);
+        }
+    }
+
+    private void hookPowerSaveFill(ClassLoader cl, Class<?> clazz) {
         if (clazz == null) {
-            log(className + " not found");
             return;
         }
         int hooked = 0;
@@ -796,14 +953,19 @@ public class MainHook implements IXposedHookLoadPackage {
                 });
                 hooked++;
             } catch (Throwable t) {
-                log("hook " + className + "." + name + " failed: " + t);
+                log("hook " + clazz.getName() + "." + name + " failed: " + t);
             }
         }
-        log("hooked " + hooked + " fill method(s) on " + className);
+        log("hooked " + hooked + " fill method(s) on " + clazz.getSimpleName());
     }
 
     private void resolveComposeTintColor(ClassLoader cl) {
         if (composeTintResolved) {
+            return;
+        }
+        if (cl == null) {
+            composeTintColor = ((long) TINT_CHARGING_BS_ARGB) << 32;
+            composeTintResolved = true;
             return;
         }
         try {
