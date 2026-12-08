@@ -2,7 +2,8 @@
 # Register the LSPosed module with System Framework + Settings + SystemUI.
 # Scope DB uses "system" for system_server injection; APK xposedscope uses "android" (legacy
 # naming) so the manager "Module recommended" list includes System Framework.
-# Prefer PackageManager /data/app path (Magisk-only apk_path often fails to inject).
+# Prefer Magisk-stable APK under /data/adb/modules (available in Direct Boot before
+# /data/app CE unlock — required for SystemUI injection on cold boot).
 set -euo pipefail
 SERIAL="${1:-$(adb get-serialno)}"
 PKG=com.jon2g.allowbatterysaverwhilecharging
@@ -11,13 +12,15 @@ DEV_TMP="${HOME}/dev/tmp/AllowBatterySaverWhileCharging"
 mkdir -p "$DEV_TMP"
 OUT="$DEV_TMP/lspd_modules_config.db"
 
-APK_PATH="$(adb -s "$SERIAL" shell pm path "$PKG" 2>/dev/null | head -1 | tr -d '\r' | sed 's/^package://')"
-if [ -z "$APK_PATH" ]; then
-  adb -s "$SERIAL" shell "su -c \"test -f $STABLE\"" || {
-    echo "Missing installed $PKG and $STABLE — flash the Magisk/KSU module first" >&2
-    exit 1
-  }
+APK_PATH=""
+if adb -s "$SERIAL" shell "su -c \"test -f $STABLE\"" >/dev/null 2>&1; then
   APK_PATH="$STABLE"
+else
+  APK_PATH="$(adb -s "$SERIAL" shell pm path "$PKG" 2>/dev/null | head -1 | tr -d '\r' | sed 's/^package://')"
+fi
+if [ -z "$APK_PATH" ]; then
+  echo "Missing installed $PKG and $STABLE — flash the Magisk/KSU module first" >&2
+  exit 1
 fi
 
 adb -s "$SERIAL" shell 'su -c "cp /data/adb/lspd/config/modules_config.db /data/local/tmp/modules_config.db; chmod 644 /data/local/tmp/modules_config.db"'

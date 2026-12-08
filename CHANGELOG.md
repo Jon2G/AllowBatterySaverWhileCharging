@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-08
+
+### Fixed
+- LSPosed companion APK path refresh after Magisk/KSU upgrades (stale `/data/app/~~…` entry prevented System Framework + SystemUI hooks — QS stayed disabled and charging+BS tint never applied)
+- Prefer Magisk-stable APK path + `post-fs-data` refresh so the companion APK is readable early
+- Restart SystemUI once per boot after LSPosed is ready (cold-boot race left QS/tint unhooked)
+
 ## [0.3.3] - 2026-12-08
 
 ### Fixed

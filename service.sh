@@ -104,7 +104,47 @@ while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 120 ]; do
 done
 sleep 5
 
+# Keep LSPosed modules.apk_path in sync with the installed companion APK.
+# pm install on upgrades changes /data/app/~~… paths; stale entries break
+# system_server/SystemUI injection on the *next* boot.
+refresh_lsposed_apk_path() {
+    pkg=com.jon2g.allowbatterysaverwhilecharging
+    lspd_db=/data/adb/lspd/config/modules_config.db
+    dex="$MODDIR/bin/UpdateLspdApkPath.dex"
+    stable="$MODDIR/xposed/AllowBatterySaverWhileCharging_xposed.apk"
+    # Prefer Magisk-stable APK (available before CE /data/app unlock).
+    if [ -f "$stable" ]; then
+        apk_path="$stable"
+    else
+        apk_path=$(pm path "$pkg" 2>/dev/null | head -n 1 | cut -d: -f2 | tr -d '\r')
+    fi
+    [ -n "$apk_path" ] && [ -f "$dex" ] && [ -f "$lspd_db" ] || return 0
+    work=/data/local/tmp/abs_modules_config.db
+    cp "$lspd_db" "$work" 2>/dev/null || return 0
+    rm -f "${work}-wal" "${work}-shm" 2>/dev/null
+    export CLASSPATH="$dex"
+    if app_process /system/bin UpdateLspdApkPath "$work" "$pkg" "$apk_path" >/dev/null 2>&1; then
+        cp "$work" "$lspd_db"
+        rm -f "${lspd_db}-wal" "${lspd_db}-shm" 2>/dev/null
+        chmod 666 "$lspd_db" 2>/dev/null
+        log "refreshed LSPosed apk_path=$apk_path"
+    fi
+    rm -f "$work" 2>/dev/null
+}
+
 ensure_config
+refresh_lsposed_apk_path
+# SystemUI often starts before LSPosed finishes wiring app-process modules on cold
+# boot (system_server + Settings still hook). One restart picks up QS unlock + tint.
+MARKER="$PERSIT_DIR/systemui_rehooked"
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+PREV=
+[ -f "$MARKER" ] && PREV=$(cat "$MARKER" 2>/dev/null)
+if [ -n "$BOOT_ID" ] && [ "$BOOT_ID" != "$PREV" ]; then
+    killall com.android.systemui 2>/dev/null
+    echo "$BOOT_ID" >"$MARKER"
+    log "restarted SystemUI for LSPosed rehook (boot_id=$BOOT_ID)"
+fi
 echo $$ >"$PID_FILE"
 log "service start pid=$$"
 

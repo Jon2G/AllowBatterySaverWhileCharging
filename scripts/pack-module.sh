@@ -64,6 +64,7 @@ trap 'rm -rf "$STAGE"' EXIT
 cp "$ROOT/module.prop" "$STAGE/"
 cp "$ROOT/service.sh" "$STAGE/"
 cp "$ROOT/customize.sh" "$STAGE/"
+cp "$ROOT/post-fs-data.sh" "$STAGE/"
 cp "$ROOT/uninstall.sh" "$STAGE/"
 cp "$ROOT/config.prop" "$STAGE/"
 cp "$ROOT/icon.svg" "$STAGE/"
@@ -71,8 +72,33 @@ cp "$ROOT/icon.png" "$STAGE/"
 cp -R "$ROOT/webroot" "$STAGE/"
 cp "$ROOT/icon.svg" "$STAGE/webroot/icon.svg"
 cp -R "$ROOT/META-INF" "$STAGE/"
-mkdir -p "$STAGE/xposed"
+mkdir -p "$STAGE/xposed" "$STAGE/bin"
 cp "$ROOT/xposed-dist/AllowBatterySaverWhileCharging_xposed.apk" "$STAGE/xposed/"
+
+# Tiny dex used by customize.sh / service.sh to refresh LSPosed modules.apk_path
+# after companion APK reinstall (stale /data/app path breaks SystemUI + system hooks).
+DEX_SRC="$ROOT/tools/UpdateLspdApkPath.java"
+DEX_OUT="$ROOT/bin/UpdateLspdApkPath.dex"
+ANDROID_JAR=$(ls -d "$SDK"/platforms/android-* 2>/dev/null | sort -V | tail -1)/android.jar
+D8="$BT/d8"
+if [[ -f "$DEX_SRC" && -f "$ANDROID_JAR" && -x "$D8" ]]; then
+  JAVAC_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
+  command -v "$JAVAC_BIN" >/dev/null 2>&1 || JAVAC_BIN=javac
+  DEX_BUILD=$(mktemp -d)
+  mkdir -p "$DEX_BUILD/classes"
+  "$JAVAC_BIN" -classpath "$ANDROID_JAR" -d "$DEX_BUILD/classes" "$DEX_SRC"
+  "$D8" --output "$DEX_BUILD" --lib "$ANDROID_JAR" "$DEX_BUILD/classes/UpdateLspdApkPath.class"
+  mkdir -p "$ROOT/bin"
+  cp "$DEX_BUILD/classes.dex" "$DEX_OUT"
+  rm -rf "$DEX_BUILD"
+fi
+if [[ ! -f "$DEX_OUT" ]]; then
+  echo "Missing $DEX_OUT (build UpdateLspdApkPath.dex)" >&2
+  exit 1
+fi
+cp "$DEX_OUT" "$STAGE/bin/UpdateLspdApkPath.dex"
+
+chmod 755 "$STAGE/service.sh" "$STAGE/post-fs-data.sh" "$STAGE/customize.sh" 2>/dev/null || true
 
 (
   cd "$STAGE"
