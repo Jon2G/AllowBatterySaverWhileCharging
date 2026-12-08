@@ -20,15 +20,18 @@ Manual off always wins; the module does not force Battery Saver back on until yo
 ## Requirements
 
 - Root: **KernelSU Next** (or Magisk)
-- **LSPosed** (e.g. Zygisk / ReZygisk + LSPosed) with scope **System Framework**
+- **LSPosed** (e.g. Zygisk / ReZygisk + LSPosed) with scope:
+  - **System Framework** (`system`) — keep BS on while charging
+  - **Settings** (`com.android.settings`) — unlock Settings toggle while plugged in
+  - **SystemUI** (`com.android.systemui`) — unlock Control Center / QS tile while plugged in
 - Tested target: Pixel 11 Pro XL (`kodiak`), Android 17
 
 ## Install
 
 1. Build / flash the Magisk module zip (installs the LSPosed companion APK).
-2. Open **LSPosed** → enable **Allow Battery Saver While Charging** → scope **System Framework**.
+2. Open **LSPosed** → enable **Allow Battery Saver While Charging** → scope **System Framework**, **Settings**, and **SystemUI** (or run `scripts/enable-lsposed.sh`).
 3. Reboot.
-4. Turn on Battery Saver, plug in, confirm it stays on.
+4. While charging: confirm Settings and QS Battery Saver toggles stay enabled; turn BS on and confirm it stays on.
 5. Optional: KernelSU module **WebUI** → check “Keep on until I turn Battery Saver off”.
 
 ### Build
@@ -40,15 +43,15 @@ cd xposed && ./gradlew :app:assembleRelease && cd ..
 
 # Module zip (signs APK + packs Magisk/KSU zip)
 OUT_DIR=./out ./scripts/pack-module.sh
-# → out/AllowBatterySaverWhileCharging-v0.1.0.zip
+# → out/AllowBatterySaverWhileCharging-v0.3.0.zip
 ```
 
 ### GitHub Release
 
-1. Ensure `module.prop` `version` / `versionCode` match the tag (e.g. `v0.1.0`).
+1. Ensure `module.prop` `version` / `versionCode` match the tag (e.g. `v0.3.0`).
 2. Push `main`, then either:
-   - **Actions → Release module → Run workflow** with tag `v0.1.0`, or
-   - `git tag v0.1.0 && git push origin v0.1.0`
+   - **Actions → Release module → Run workflow** with tag `v0.3.0`, or
+   - `git tag v0.3.0 && git push origin v0.3.0`
 3. The workflow builds the LSPosed APK, packs the Magisk zip, and publishes a GitHub Release asset.
 
 ## Config

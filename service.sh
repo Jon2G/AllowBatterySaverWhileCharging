@@ -39,6 +39,7 @@ keep_until_manual_off=false
 auto_off_level=80
 lock_on_plugged_in=true
 lock_on_power=true
+allow_aod_during_battery_saver=false
 EOF
         fi
     fi
@@ -46,10 +47,18 @@ EOF
     ensure_key auto_off_level 80
     ensure_key lock_on_plugged_in true
     ensure_key lock_on_power true
+    ensure_key allow_aod_during_battery_saver false
     # Mirror for LSPosed (system_server can read /data/system)
     cp "$CONFIG_FILE" "$HOOK_CONFIG" 2>/dev/null
     chmod 644 "$HOOK_CONFIG" 2>/dev/null
     chown system:system "$HOOK_CONFIG" 2>/dev/null
+    # Keep Settings.Secure in sync for Settings UI / hooks
+    aod=$(cfg allow_aod_during_battery_saver)
+    if [ "$aod" = "true" ] || [ "$aod" = "1" ]; then
+        settings put secure abs_allow_aod_during_battery_saver 1 >/dev/null 2>&1
+    else
+        settings put secure abs_allow_aod_during_battery_saver 0 >/dev/null 2>&1
+    fi
 }
 
 cfg() {
@@ -104,6 +113,13 @@ bs_enabled && prev_bs=1
 # If BS is already on at boot, treat as armed
 [ "$prev_bs" -eq 1 ] && arm
 
+# Track level so auto-off only fires on crossing the threshold (e.g. 79→81),
+# not when the user manually enables BS already above auto_off_level.
+prev_lvl=$(battery_level)
+case "$prev_lvl" in
+    ''|*[!0-9]*) prev_lvl=0 ;;
+esac
+
 while true; do
     if [ -f "$MODDIR/disable" ]; then
         sleep 10
@@ -124,10 +140,15 @@ while true; do
     now_bs=0
     bs_enabled && now_bs=1
 
+    lvl=$(battery_level)
+    case "$lvl" in
+        ''|*[!0-9]*) lvl=0 ;;
+    esac
+
     # User (or us) turned BS on → arm
     if [ "$prev_bs" -eq 0 ] && [ "$now_bs" -eq 1 ]; then
         arm
-        log "armed (Battery Saver enabled)"
+        log "armed (Battery Saver enabled) level=$lvl"
     fi
 
     # User turned BS off → disarm and do not fight
@@ -135,21 +156,20 @@ while true; do
         disarm
         log "disarmed (Battery Saver disabled)"
         prev_bs=0
+        prev_lvl=$lvl
         sleep 3
         continue
     fi
 
     if is_armed && [ "$charging" -eq 1 ]; then
-        lvl=$(battery_level)
-        case "$lvl" in
-            ''|*[!0-9]*) lvl=0 ;;
-        esac
-
-        if [ "$keep" != "true" ] && [ "$lvl" -gt "$level_cut" ]; then
-            log "auto-off: charging level=$lvl > $level_cut"
+        # Auto-off only when charge crosses above the cut while armed.
+        # Enabling at 85% with cut=80 must stick until the user turns it off.
+        if [ "$keep" != "true" ] && [ "$prev_lvl" -le "$level_cut" ] && [ "$lvl" -gt "$level_cut" ]; then
+            log "auto-off: crossed $level_cut while charging ($prev_lvl → $lvl)"
             disable_bs
             disarm
             prev_bs=0
+            prev_lvl=$lvl
             sleep 5
             continue
         fi
@@ -163,6 +183,7 @@ while true; do
     fi
 
     prev_bs=$now_bs
+    prev_lvl=$lvl
     if [ "$charging" -eq 1 ]; then
         sleep 5
     else

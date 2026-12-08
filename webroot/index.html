@@ -127,12 +127,26 @@
       <div class="row-body">
         <span class="row-title">Keep on until I turn Battery Saver off</span>
         <span class="row-desc">
-          Off (default): while charging, Battery Saver turns off above 80%.<br>
+          Off (default): while charging, Battery Saver turns off when charge crosses above 80%.<br>
           On: stays enabled while charging until you disable Battery Saver yourself.
         </span>
       </div>
       <label class="sw" aria-label="Keep until manual off">
         <input type="checkbox" id="keep" disabled>
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="group-title">Display</p>
+    <div class="row">
+      <div class="row-body">
+        <span class="row-title">Keep Always-on display on</span>
+        <span class="row-desc">Allow AOD while Battery Saver is active (same option as Settings → Battery → Battery Saver). Off by default.</span>
+      </div>
+      <label class="sw" aria-label="Keep Always-on display on during Battery Saver">
+        <input type="checkbox" id="aod_bs" disabled>
         <span class="track"><span class="thumb"></span></span>
       </label>
     </div>
@@ -173,26 +187,35 @@
     }
 
     async function cfgSet(key, value) {
-      await exec(`mkdir -p /data/adb/AllowBatterySaverWhileCharging; touch ${CONFIG}; if grep -q '^${key}=' ${CONFIG} 2>/dev/null; then sed -i 's/^${key}=.*/${key}=${value}/' ${CONFIG}; else echo ${key}=${value} >> ${CONFIG}; fi; cp ${CONFIG} ${HOOK}; chmod 644 ${HOOK}; chown system:system ${HOOK}`);
+      let extra = '';
+      if (key === 'allow_aod_during_battery_saver') {
+        const secure = value === 'true' ? '1' : '0';
+        extra = `; settings put secure abs_allow_aod_during_battery_saver ${secure}`;
+      }
+      await exec(`mkdir -p /data/adb/AllowBatterySaverWhileCharging; touch ${CONFIG}; if grep -q '^${key}=' ${CONFIG} 2>/dev/null; then sed -i 's/^${key}=.*/${key}=${value}/' ${CONFIG}; else echo ${key}=${value} >> ${CONFIG}; fi; cp ${CONFIG} ${HOOK}; chmod 644 ${HOOK}; chown system:system ${HOOK}${extra}`);
     }
 
     async function load() {
       const keep = (await cfgGet('keep_until_manual_off', 'false')) === 'true';
       const plugged = (await cfgGet('lock_on_plugged_in', 'true')) !== 'false';
       const power = (await cfgGet('lock_on_power', 'true')) !== 'false';
+      const aod = (await cfgGet('allow_aod_during_battery_saver', 'false')) === 'true';
       const level = await cfgGet('auto_off_level', '80');
 
       $('keep').checked = keep;
       $('lock_plugged').checked = plugged;
       $('lock_power').checked = power;
+      $('aod_bs').checked = aod;
       $('keep').disabled = false;
       $('lock_plugged').disabled = false;
       $('lock_power').disabled = false;
+      $('aod_bs').disabled = false;
 
       const parts = [];
       parts.push(plugged ? 'block plug-in off' : 'allow plug-in off');
       parts.push(power ? 'block power auto-off' : 'allow power auto-off');
       parts.push(keep ? 'keep until manual off' : `auto-off above ${level}%`);
+      parts.push(aod ? 'AOD during BS' : 'AOD off during BS');
       $('status').textContent = 'Mode: ' + parts.join(' · ');
     }
 
@@ -208,6 +231,7 @@
     bind('keep', 'keep_until_manual_off');
     bind('lock_plugged', 'lock_on_plugged_in');
     bind('lock_power', 'lock_on_power');
+    bind('aod_bs', 'allow_aod_during_battery_saver');
     load();
   </script>
 </body>

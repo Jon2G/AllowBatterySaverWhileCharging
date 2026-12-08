@@ -1,12 +1,18 @@
 package com.jon2g.allowbatterysaverwhilecharging;
 
+import android.content.Context;
+import android.provider.Settings;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -15,19 +21,22 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * Allows Battery Saver to stay enabled while the device is powered/charging.
- *
- * Defaults (overridable via Magisk config synced to {@link #CONFIG_PATH}):
- * <ul>
- *   <li>{@code lock_on_plugged_in=true} — block disable when reason is "Plugged in"</li>
- *   <li>{@code lock_on_power=true} — block any disable while actually powered</li>
- * </ul>
- *
- * Charge-level policy (80% / keep-until-manual) is enforced by the Magisk service.
+ * Allows Battery Saver to stay enabled while the device is powered/charging,
+ * keeps Settings / QS toggles clickable while plugged in, optionally keeps AOD
+ * on during Battery Saver, and tints the status-bar battery icon when charging
+ * with Battery Saver active.
  */
 public class MainHook implements IXposedHookLoadPackage {
     private static final String TAG = "AllowBSWhileCharging";
     private static final String REASON_STRING_PLUGGED_IN = "Plugged in";
+    /** AOSP {@code BatterySaverController.REASON_PLUGGED_IN}. */
+    private static final int REASON_CODE_PLUGGED_IN = 7;
+    /** {@code PowerManager.ServiceType.AOD} / BatterySaverPolicy case 14. */
+    private static final int SERVICE_TYPE_AOD = 14;
+    /** Settings.Secure key for AOD-during-BS (Settings UI + WebUI). */
+    public static final String SECURE_ALLOW_AOD_DURING_BS = "abs_allow_aod_during_battery_saver";
+    /** Yellow-green tint for charging + Battery Saver. */
+    private static final int TINT_CHARGING_BS_ARGB = 0xFF9ACD32;
     /** Mirror written by the Magisk/KSU service (system-readable). */
     private static final String CONFIG_PATH =
             "/data/system/allowbatterysaverwhilecharging.conf";
@@ -40,22 +49,50 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private volatile boolean lockOnPluggedIn = true;
     private volatile boolean lockOnPower = true;
+    private volatile boolean allowAodDuringBatterySaver = false;
     private long lastConfigLoadMs = 0L;
+
+    /**
+     * True while status-bar attribution is PowerSave and the device is also
+     * charging — used to retint PowerSave fill to {@link #TINT_CHARGING_BS_ARGB}.
+     */
+    private volatile boolean chargingAndPowerSave = false;
+    private volatile long composeTintColor = 0L;
+    private volatile boolean composeTintResolved = false;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!"android".equals(lpparam.packageName)) {
+        String pkg = lpparam.packageName;
+        if ("android".equals(pkg)) {
+            hookSystemServer(lpparam.classLoader);
             return;
         }
+        if ("com.android.settings".equals(pkg)) {
+            log("Hooking Settings for Battery Saver toggle unlock + AOD preference");
+            hookSettingsToggle(lpparam.classLoader);
+            hookSettingsAodPreference(lpparam.classLoader);
+            log("Settings hooks installed");
+            return;
+        }
+        if ("com.android.systemui".equals(pkg)) {
+            log("Hooking SystemUI for Battery Saver QS unlock + AOD + battery tint");
+            hookSystemUiToggle(lpparam.classLoader);
+            hookSystemUiAodPowerSave(lpparam.classLoader);
+            hookSystemUiBatteryTint(lpparam.classLoader);
+            log("SystemUI hooks installed");
+        }
+    }
 
+    private void hookSystemServer(ClassLoader cl) {
         reloadConfig(true);
         log("Hooking system_server BatterySaverStateMachine"
                 + " lock_on_plugged_in=" + lockOnPluggedIn
-                + " lock_on_power=" + lockOnPower);
+                + " lock_on_power=" + lockOnPower
+                + " allow_aod_during_battery_saver=" + allowAodDuringBatterySaver);
 
         batterySaverStateMachineClass = XposedHelpers.findClassIfExists(
                 "com.android.server.power.batterysaver.BatterySaverStateMachine",
-                lpparam.classLoader);
+                cl);
         if (batterySaverStateMachineClass == null) {
             log("BatterySaverStateMachine not found");
             return;
@@ -70,7 +107,108 @@ public class MainHook implements IXposedHookLoadPackage {
 
         hookEnableBatterySaver();
         hookBatteryStatusPaths();
-        log("Hooks installed");
+        hookSetLowPowerModeInternal(cl);
+        hookBatterySaverPolicyAod(cl);
+        log("system_server hooks installed");
+    }
+
+    /**
+     * Settings/QS call {@code PowerManager.setPowerSaveModeEnabled} →
+     * {@code PowerManagerService.setLowPowerModeInternal}, which returns false when
+     * {@code mIsPowered} without ever reaching BatterySaverStateMachine. Bypass that gate.
+     */
+    private void hookSetLowPowerModeInternal(ClassLoader cl) {
+        Class<?> pms = XposedHelpers.findClassIfExists(
+                "com.android.server.power.PowerManagerService", cl);
+        if (pms == null) {
+            log("PowerManagerService not found");
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(pms, "setLowPowerModeInternal", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    reloadConfig(false);
+                    if (!lockOnPluggedIn && !lockOnPower) {
+                        return;
+                    }
+                    boolean enable = param.args.length > 0 && Boolean.TRUE.equals(param.args[0]);
+                    boolean powered;
+                    try {
+                        powered = XposedHelpers.getBooleanField(param.thisObject, "mIsPowered");
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (!powered) {
+                        return;
+                    }
+                    Object bssm = XposedHelpers.getObjectField(
+                            param.thisObject, "mBatterySaverStateMachine");
+                    if (bssm == null) {
+                        return;
+                    }
+                    log("setLowPowerModeInternal while powered → manual " + enable);
+                    XposedHelpers.callMethod(bssm, "setBatterySaverEnabledManually", enable);
+                    param.setResult(true);
+                }
+            });
+            log("hooked PowerManagerService.setLowPowerModeInternal");
+        } catch (Throwable t) {
+            log("setLowPowerModeInternal hook failed: " + t);
+        }
+    }
+
+    /** Clear AOD-disable bit (service type 14) when the user option is on. */
+    private void hookBatterySaverPolicyAod(ClassLoader cl) {
+        Class<?> policy = XposedHelpers.findClassIfExists(
+                "com.android.server.power.batterysaver.BatterySaverPolicy", cl);
+        if (policy == null) {
+            log("BatterySaverPolicy not found");
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(policy, "getBatterySaverPolicy", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    reloadConfig(false);
+                    if (!allowAodDuringBatterySaver) {
+                        return;
+                    }
+                    if (param.args.length == 0 || !(param.args[0] instanceof Integer)) {
+                        return;
+                    }
+                    if ((Integer) param.args[0] != SERVICE_TYPE_AOD) {
+                        return;
+                    }
+                    Object state = param.getResult();
+                    if (state == null) {
+                        return;
+                    }
+                    try {
+                        boolean restricted = XposedHelpers.getBooleanField(state, "batterySaverEnabled");
+                        if (!restricted) {
+                            return;
+                        }
+                        boolean global = false;
+                        try {
+                            global = XposedHelpers.getBooleanField(state, "globalBatterySaverEnabled");
+                        } catch (Throwable ignored) {
+                        }
+                        Object builder = XposedHelpers.newInstance(
+                                XposedHelpers.findClass("android.os.PowerSaveState$Builder", cl));
+                        XposedHelpers.callMethod(builder, "setGlobalBatterySaverEnabled", global);
+                        XposedHelpers.callMethod(builder, "setBatterySaverEnabled", false);
+                        param.setResult(XposedHelpers.callMethod(builder, "build"));
+                        log("AOD policy: cleared disable_aod for service type 14");
+                    } catch (Throwable t) {
+                        log("AOD policy rewrite failed: " + t);
+                    }
+                }
+            });
+            log("hooked BatterySaverPolicy.getBatterySaverPolicy (AOD)");
+        } catch (Throwable t) {
+            log("BatterySaverPolicy AOD hook failed: " + t);
+        }
     }
 
     private void hookEnableBatterySaver() {
@@ -82,8 +220,6 @@ public class MainHook implements IXposedHookLoadPackage {
                         boolean enable = param.args.length > 0 && Boolean.TRUE.equals(param.args[0]);
 
                         if (!enable) {
-                            // Only block stock charger-driven disables. Manual / settings /
-                            // Magisk policy (80% auto-off) must still be able to turn BS off.
                             if (lockOnPluggedIn && containsPluggedInReason(param.args)) {
                                 log("Block disable: Plugged in");
                                 param.setResult(null);
@@ -105,7 +241,6 @@ public class MainHook implements IXposedHookLoadPackage {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         reloadConfig(false);
-                        // Stock just wrote the real charger bit; remember it, then fake.
                         reallyPowered = isPowered(param.thisObject);
                         if (reallyPowered && (lockOnPluggedIn || lockOnPower)) {
                             setPowered(param.thisObject, false);
@@ -132,6 +267,601 @@ public class MainHook implements IXposedHookLoadPackage {
                 fakeUnpoweredIfNeeded);
     }
 
+    /** Keep Settings “Use Battery Saver” switch enabled while plugged in. */
+    private void hookSettingsToggle(ClassLoader cl) {
+        Class<?> buttonCtrl = XposedHelpers.findClassIfExists(
+                "com.android.settings.fuelgauge.batterysaver.BatterySaverButtonPreferenceController",
+                cl);
+        if (buttonCtrl != null) {
+            try {
+                XposedBridge.hookAllMethods(buttonCtrl, "onBatteryChanged", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object pref = XposedHelpers.getObjectField(param.thisObject, "mPreference");
+                        if (pref != null) {
+                            XposedHelpers.callMethod(pref, "setEnabled", true);
+                        }
+                    }
+                });
+                log("hooked BatterySaverButtonPreferenceController.onBatteryChanged");
+            } catch (Throwable t) {
+                log("onBatteryChanged hook failed: " + t);
+            }
+        } else {
+            log("BatterySaverButtonPreferenceController not found");
+        }
+
+        Class<?> spaPref = XposedHelpers.findClassIfExists(
+                "com.android.settings.fuelgauge.batterysaver.BatterySaverPreference", cl);
+        if (spaPref != null) {
+            try {
+                XposedBridge.hookAllMethods(spaPref, "isEnabled", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        param.setResult(true);
+                    }
+                });
+                log("hooked BatterySaverPreference.isEnabled");
+            } catch (Throwable t) {
+                log("BatterySaverPreference.isEnabled hook failed: " + t);
+            }
+        } else {
+            log("BatterySaverPreference not found");
+        }
+    }
+
+    /** Inject “Keep Always-on display on” into Battery Saver settings. */
+    private void hookSettingsAodPreference(ClassLoader cl) {
+        Class<?> fragment = XposedHelpers.findClassIfExists(
+                "com.android.settings.fuelgauge.batterysaver.BatterySaverSettings", cl);
+        if (fragment == null) {
+            log("BatterySaverSettings not found");
+            return;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(fragment, "onCreatePreferences",
+                    android.os.Bundle.class, String.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            injectAodSwitchPreference(param.thisObject, cl);
+                        }
+                    });
+            log("hooked BatterySaverSettings.onCreatePreferences");
+        } catch (Throwable t) {
+            // Some builds only override via DashboardFragment path
+            log("onCreatePreferences hook failed, trying onStart: " + t.getMessage());
+        }
+        try {
+            XposedBridge.hookAllMethods(fragment, "onStart", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    injectAodSwitchPreference(param.thisObject, cl);
+                }
+            });
+            log("hooked BatterySaverSettings.onStart");
+        } catch (Throwable t) {
+            log("BatterySaverSettings.onStart hook failed: " + t);
+        }
+    }
+
+    private void injectAodSwitchPreference(Object fragment, ClassLoader cl) {
+        try {
+            Object screen = XposedHelpers.callMethod(fragment, "getPreferenceScreen");
+            if (screen == null) {
+                return;
+            }
+            Object existing = XposedHelpers.callMethod(screen, "findPreference", SECURE_ALLOW_AOD_DURING_BS);
+            if (existing != null) {
+                syncAodPreferenceChecked(existing, fragment);
+                return;
+            }
+
+            Context context = (Context) XposedHelpers.callMethod(fragment, "getContext");
+            if (context == null) {
+                return;
+            }
+
+            Class<?> switchClass = XposedHelpers.findClassIfExists(
+                    "androidx.preference.SwitchPreferenceCompat", cl);
+            if (switchClass == null) {
+                switchClass = XposedHelpers.findClassIfExists("androidx.preference.SwitchPreference", cl);
+            }
+            if (switchClass == null) {
+                switchClass = XposedHelpers.findClassIfExists(
+                        "android.preference.SwitchPreference", cl);
+            }
+            if (switchClass == null) {
+                log("No SwitchPreference class for AOD inject");
+                return;
+            }
+
+            Object pref = XposedHelpers.newInstance(switchClass, context);
+            XposedHelpers.callMethod(pref, "setKey", SECURE_ALLOW_AOD_DURING_BS);
+            XposedHelpers.callMethod(pref, "setTitle", "Keep Always-on display on");
+            XposedHelpers.callMethod(pref, "setSummary",
+                    "Allow AOD while Battery Saver is active");
+            XposedHelpers.callMethod(pref, "setOrder", 50);
+            syncAodPreferenceChecked(pref, fragment);
+
+            Class<?> listenerClass = XposedHelpers.findClass(
+                    "androidx.preference.Preference$OnPreferenceChangeListener", cl);
+            Object listener = java.lang.reflect.Proxy.newProxyInstance(
+                    cl,
+                    new Class<?>[]{listenerClass},
+                    (proxy, method, args) -> {
+                        if ("onPreferenceChange".equals(method.getName()) && args != null && args.length >= 2) {
+                            boolean enabled = Boolean.TRUE.equals(args[1])
+                                    || "true".equals(String.valueOf(args[1]));
+                            writeAodSecureSetting(context, enabled);
+                            allowAodDuringBatterySaver = enabled;
+                            lastConfigLoadMs = 0L;
+                            return true;
+                        }
+                        return method.getName().equals("toString") ? "AbsAodListener" : null;
+                    });
+            XposedHelpers.callMethod(pref, "setOnPreferenceChangeListener", listener);
+            XposedHelpers.callMethod(screen, "addPreference", pref);
+            log("injected AOD preference into BatterySaverSettings");
+        } catch (Throwable t) {
+            log("inject AOD preference failed: " + t);
+        }
+    }
+
+    private void syncAodPreferenceChecked(Object pref, Object fragment) {
+        try {
+            Context context = (Context) XposedHelpers.callMethod(fragment, "getContext");
+            boolean on = Settings.Secure.getInt(
+                    context.getContentResolver(), SECURE_ALLOW_AOD_DURING_BS, 0) == 1;
+            XposedHelpers.callMethod(pref, "setChecked", on);
+        } catch (Throwable t) {
+            log("sync AOD pref failed: " + t);
+        }
+    }
+
+    private static void writeAodSecureSetting(Context context, boolean enabled) {
+        try {
+            Settings.Secure.putInt(
+                    context.getContentResolver(),
+                    SECURE_ALLOW_AOD_DURING_BS,
+                    enabled ? 1 : 0);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": write Secure AOD failed: " + t);
+        }
+    }
+
+    /** Keep QS Battery Saver tile available while plugged in (legacy + Compose). */
+    private void hookSystemUiToggle(ClassLoader cl) {
+        Class<?> tileGoogle = XposedHelpers.findClassIfExists(
+                "com.google.android.systemui.qs.tiles.BatterySaverTileGoogle", cl);
+        Class<?> tileBase = XposedHelpers.findClassIfExists(
+                "com.android.systemui.qs.tiles.BatterySaverTile", cl);
+
+        XC_MethodHook clearPluggedIn = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    XposedHelpers.setBooleanField(param.thisObject, "mPluggedIn", false);
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+
+        if (tileGoogle != null) {
+            try {
+                XposedBridge.hookAllMethods(tileGoogle, "handleUpdateState", clearPluggedIn);
+                log("hooked BatterySaverTileGoogle.handleUpdateState");
+            } catch (Throwable t) {
+                log("BatterySaverTileGoogle.handleUpdateState failed: " + t);
+            }
+        } else {
+            log("BatterySaverTileGoogle not found");
+        }
+
+        if (tileBase != null) {
+            try {
+                XposedBridge.hookAllMethods(tileBase, "handleUpdateState", clearPluggedIn);
+                log("hooked BatterySaverTile.handleUpdateState");
+            } catch (Throwable t) {
+                log("BatterySaverTile.handleUpdateState: " + t.getMessage());
+            }
+            try {
+                XposedBridge.hookAllMethods(tileBase, "onBatteryLevelChanged", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            XposedHelpers.setBooleanField(param.thisObject, "mPluggedIn", false);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                log("hooked BatterySaverTile.onBatteryLevelChanged");
+            } catch (Throwable t) {
+                log("onBatteryLevelChanged hook failed: " + t);
+            }
+            try {
+                XposedBridge.hookAllMethods(tileBase, "handleClick", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            Object state = XposedHelpers.getObjectField(param.thisObject, "mState");
+                            if (state != null) {
+                                int s = XposedHelpers.getIntField(state, "state");
+                                if (s == 0) {
+                                    // UNAVAILABLE — allow click by forcing INACTIVE visually for the gate
+                                    XposedHelpers.setIntField(state, "state", 1);
+                                }
+                            }
+                            XposedHelpers.setBooleanField(param.thisObject, "mPluggedIn", false);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                log("hooked BatterySaverTile.handleClick");
+            } catch (Throwable t) {
+                log("handleClick hook failed: " + t);
+            }
+        }
+
+        hookModelIsPluggedInFalse(cl,
+                "com.android.systemui.qs.tiles.impl.battery.domain.model.BatterySaverTileModel");
+        hookModelIsPluggedInFalse(cl,
+                "com.android.systemui.qs.tiles.impl.battery.domain.model.BatterySaverTileModel$Standard");
+        hookModelIsPluggedInFalse(cl,
+                "com.android.systemui.qs.tiles.impl.battery.domain.model.BatterySaverTileModel$Extreme");
+
+        hookComposeQsMapper(cl);
+        hookComposeQsUserAction(cl);
+    }
+
+    private void hookComposeQsMapper(ClassLoader cl) {
+        Class<?> lambda = XposedHelpers.findClassIfExists(
+                "com.android.systemui.qs.tiles.impl.battery.ui.mapper.BatterySaverTileMapper$$ExternalSyntheticLambda0",
+                cl);
+        if (lambda == null) {
+            log("BatterySaverTileMapper lambda not found");
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(lambda, "invoke", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length == 0 || param.args[0] == null) {
+                        return;
+                    }
+                    Object builder = param.args[0];
+                    Object model;
+                    try {
+                        model = XposedHelpers.getObjectField(param.thisObject, "f$1");
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (model == null) {
+                        return;
+                    }
+                    try {
+                        Class<?> activationClass = XposedHelpers.findClass(
+                                "com.android.systemui.qs.tiles.base.shared.model.QSTileState$ActivationState",
+                                cl);
+                        Object unavailable = XposedHelpers.getStaticObjectField(activationClass, "UNAVAILABLE");
+                        Object current = XposedHelpers.getObjectField(builder, "activationState");
+                        if (current == null || !current.equals(unavailable)) {
+                            // Still force clickable actions if plugged-in path left LONG_CLICK-only
+                            Object actions = XposedHelpers.getObjectField(builder, "supportedActions");
+                            if (actions instanceof Set) {
+                                @SuppressWarnings("unchecked")
+                                Set<Object> set = (Set<Object>) actions;
+                                Class<?> userAction = XposedHelpers.findClass(
+                                        "com.android.systemui.qs.tiles.base.shared.model.QSTileState$UserAction",
+                                        cl);
+                                Object click = XposedHelpers.getStaticObjectField(userAction, "CLICK");
+                                if (!set.contains(click)) {
+                                    unlockMapperBuilder(builder, model, cl);
+                                }
+                            }
+                            return;
+                        }
+                        unlockMapperBuilder(builder, model, cl);
+                    } catch (Throwable t) {
+                        log("mapper afterHook failed: " + t);
+                    }
+                }
+            });
+            log("hooked BatterySaverTileMapper$$ExternalSyntheticLambda0.invoke");
+        } catch (Throwable t) {
+            log("Compose mapper hook failed: " + t);
+        }
+    }
+
+    private void unlockMapperBuilder(Object builder, Object model, ClassLoader cl) {
+        try {
+            boolean saving = (Boolean) XposedHelpers.callMethod(model, "isPowerSaving");
+            Class<?> activationClass = XposedHelpers.findClass(
+                    "com.android.systemui.qs.tiles.base.shared.model.QSTileState$ActivationState", cl);
+            Object active = XposedHelpers.getStaticObjectField(activationClass, "ACTIVE");
+            Object inactive = XposedHelpers.getStaticObjectField(activationClass, "INACTIVE");
+            XposedHelpers.setObjectField(builder, "activationState", saving ? active : inactive);
+
+            Class<?> userAction = XposedHelpers.findClass(
+                    "com.android.systemui.qs.tiles.base.shared.model.QSTileState$UserAction", cl);
+            Object click = XposedHelpers.getStaticObjectField(userAction, "CLICK");
+            Object longClick = XposedHelpers.getStaticObjectField(userAction, "LONG_CLICK");
+            Set<Object> actions = new HashSet<>(Arrays.asList(click, longClick));
+            XposedHelpers.setObjectField(builder, "supportedActions", actions);
+            log("Compose QS mapper: unlocked tile (saving=" + saving + ")");
+        } catch (Throwable t) {
+            log("unlockMapperBuilder failed: " + t);
+        }
+    }
+
+    private void hookComposeQsUserAction(ClassLoader cl) {
+        Class<?> interactor = XposedHelpers.findClassIfExists(
+                "com.android.systemui.qs.tiles.impl.battery.domain.interactor.BatterySaverTileUserActionInteractor",
+                cl);
+        if (interactor == null) {
+            log("BatterySaverTileUserActionInteractor not found");
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(interactor, "handleInput", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length == 0 || param.args[0] == null) {
+                        return;
+                    }
+                    Object input = param.args[0];
+                    Object action;
+                    Object data;
+                    try {
+                        action = XposedHelpers.getObjectField(input, "action");
+                        data = XposedHelpers.getObjectField(input, "data");
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (action == null || data == null) {
+                        return;
+                    }
+                    if (!action.getClass().getName().endsWith("$Click")
+                            && !action.getClass().getSimpleName().equals("Click")) {
+                        return;
+                    }
+                    boolean plugged;
+                    try {
+                        plugged = (Boolean) XposedHelpers.callMethod(data, "isPluggedIn");
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (!plugged) {
+                        return; // stock path OK
+                    }
+                    try {
+                        Object batteryController = XposedHelpers.getObjectField(
+                                param.thisObject, "batteryController");
+                        boolean saving = (Boolean) XposedHelpers.callMethod(data, "isPowerSaving");
+                        boolean enable = !saving;
+                        Object expandable = XposedHelpers.getObjectField(action, "expandable");
+                        if (!saving && batteryController != null) {
+                            Object refField = XposedHelpers.getObjectField(
+                                    batteryController, "mPowerSaverStartExpandable");
+                            XposedHelpers.callMethod(refField, "set",
+                                    new java.lang.ref.WeakReference<>(expandable));
+                        }
+                        Context ctx = (Context) XposedHelpers.getObjectField(
+                                batteryController, "mContext");
+                        Class<?> utils = XposedHelpers.findClass(
+                                "com.android.settingslib.fuelgauge.BatterySaverUtils", cl);
+                        XposedHelpers.callStaticMethod(utils, "setPowerSaveMode", ctx, enable, true, 4);
+                        Class<?> unit = XposedHelpers.findClass("kotlin.Unit", cl);
+                        param.setResult(XposedHelpers.getStaticObjectField(unit, "INSTANCE"));
+                        log("Compose QS click while plugged → setPowerSaveMode " + enable);
+                    } catch (Throwable t) {
+                        log("Compose QS handleInput bypass failed: " + t);
+                    }
+                }
+            });
+            log("hooked BatterySaverTileUserActionInteractor.handleInput");
+        } catch (Throwable t) {
+            log("Compose user-action hook failed: " + t);
+        }
+    }
+
+    private void hookModelIsPluggedInFalse(ClassLoader cl, String className) {
+        Class<?> clazz = XposedHelpers.findClassIfExists(className, cl);
+        if (clazz == null) {
+            log(className + " not found");
+            return;
+        }
+        if (clazz.isInterface() || java.lang.reflect.Modifier.isAbstract(clazz.getModifiers())
+                && !clazz.getName().contains("$")) {
+            // Interface / abstract: implementations hooked separately
+            if (clazz.isInterface()) {
+                log(className + " is interface — skip");
+                return;
+            }
+        }
+        try {
+            for (Method m : clazz.getDeclaredMethods()) {
+                if (!"isPluggedIn".equals(m.getName()) || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                if (java.lang.reflect.Modifier.isAbstract(m.getModifiers())) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        param.setResult(false);
+                    }
+                });
+                log("hooked " + className + ".isPluggedIn → false");
+            }
+        } catch (Throwable t) {
+            log(className + ".isPluggedIn hook failed: " + t);
+        }
+    }
+
+    /** Belt-and-suspenders: force mAodPowerSave false when option is on. */
+    private void hookSystemUiAodPowerSave(ClassLoader cl) {
+        Class<?> ctrl = XposedHelpers.findClassIfExists(
+                "com.android.systemui.statusbar.policy.BatteryControllerImpl", cl);
+        if (ctrl == null) {
+            log("BatteryControllerImpl not found");
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(ctrl, "updatePowerSave", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    reloadConfig(false);
+                    if (!allowAodDuringBatterySaver) {
+                        return;
+                    }
+                    try {
+                        XposedHelpers.setBooleanField(param.thisObject, "mAodPowerSave", false);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            log("hooked BatteryControllerImpl.updatePowerSave (AOD)");
+        } catch (Throwable t) {
+            log("AOD SystemUI hook failed: " + t);
+        }
+    }
+
+    /** Tint status-bar battery `#9ACD32` when charging ∧ Battery Saver. */
+    private void hookSystemUiBatteryTint(ClassLoader cl) {
+        resolveComposeTintColor(cl);
+
+        Class<?> attribution = XposedHelpers.findClassIfExists(
+                "com.android.systemui.statusbar.pipeline.battery.domain.interactor.BatteryInteractor$batteryAttributionType$1",
+                cl);
+        if (attribution != null) {
+            try {
+                XposedBridge.hookAllMethods(attribution, "invokeSuspend", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            boolean charging = XposedHelpers.getBooleanField(param.thisObject, "Z$0");
+                            boolean powerSave = XposedHelpers.getBooleanField(param.thisObject, "Z$1");
+                            chargingAndPowerSave = charging && powerSave;
+                        } catch (Throwable t) {
+                            Object result = param.getResult();
+                            // Fallback: PowerSave result alone does not imply charging
+                            if (result != null && result.toString().contains("PowerSave")) {
+                                // leave previous flag
+                            }
+                        }
+                    }
+                });
+                log("hooked BatteryInteractor$batteryAttributionType$1.invokeSuspend");
+            } catch (Throwable t) {
+                log("attribution tint track failed: " + t);
+            }
+        } else {
+            log("BatteryInteractor$batteryAttributionType$1 not found");
+        }
+
+        hookPowerSaveFill(cl,
+                "com.android.systemui.statusbar.pipeline.battery.shared.ui.BatteryColors$DarkTheme$PowerSave");
+        hookPowerSaveFill(cl,
+                "com.android.systemui.statusbar.pipeline.battery.shared.ui.BatteryColors$LightTheme$PowerSave");
+    }
+
+    private void hookPowerSaveFill(ClassLoader cl, String className) {
+        Class<?> clazz = XposedHelpers.findClassIfExists(className, cl);
+        if (clazz == null) {
+            log(className + " not found");
+            return;
+        }
+        int hooked = 0;
+        for (Method m : clazz.getDeclaredMethods()) {
+            if (m.getReturnType() != long.class && m.getReturnType() != Long.TYPE) {
+                continue;
+            }
+            String name = m.getName();
+            if (!(name.contains("getFill") || name.contains("Fill"))) {
+                continue;
+            }
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!chargingAndPowerSave) {
+                            return;
+                        }
+                        resolveComposeTintColor(cl);
+                        if (composeTintResolved && composeTintColor != 0L) {
+                            param.setResult(composeTintColor);
+                        }
+                    }
+                });
+                hooked++;
+            } catch (Throwable t) {
+                log("hook " + className + "." + name + " failed: " + t);
+            }
+        }
+        log("hooked " + hooked + " fill method(s) on " + className);
+    }
+
+    private void resolveComposeTintColor(ClassLoader cl) {
+        if (composeTintResolved) {
+            return;
+        }
+        try {
+            Class<?> colorKt = XposedHelpers.findClassIfExists(
+                    "androidx.compose.ui.graphics.ColorKt", cl);
+            if (colorKt != null) {
+                // Prefer Color(int) — XposedHelpers boxes ints, so invoke reflectively
+                for (Method m : colorKt.getDeclaredMethods()) {
+                    if (!"Color".equals(m.getName())) {
+                        continue;
+                    }
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 1 && p[0] == int.class) {
+                        m.setAccessible(true);
+                        Object packed = m.invoke(null, TINT_CHARGING_BS_ARGB);
+                        if (packed instanceof Long) {
+                            composeTintColor = (Long) packed;
+                            composeTintResolved = true;
+                            return;
+                        }
+                    }
+                }
+                for (Method m : colorKt.getDeclaredMethods()) {
+                    if (!"Color".equals(m.getName())) {
+                        continue;
+                    }
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 4
+                            && p[0] == float.class
+                            && p[1] == float.class
+                            && p[2] == float.class
+                            && p[3] == float.class) {
+                        float r = ((TINT_CHARGING_BS_ARGB >> 16) & 0xFF) / 255f;
+                        float g = ((TINT_CHARGING_BS_ARGB >> 8) & 0xFF) / 255f;
+                        float b = (TINT_CHARGING_BS_ARGB & 0xFF) / 255f;
+                        float a = ((TINT_CHARGING_BS_ARGB >> 24) & 0xFF) / 255f;
+                        m.setAccessible(true);
+                        Object packed = m.invoke(null, r, g, b, a);
+                        if (packed instanceof Long) {
+                            composeTintColor = (Long) packed;
+                            composeTintResolved = true;
+                            return;
+                        }
+                    }
+                }
+            }
+            // Compose Color(int) == (argb.toULong() shl 32)
+            composeTintColor = ((long) TINT_CHARGING_BS_ARGB) << 32;
+            composeTintResolved = true;
+            log("compose tint fallback packed=" + Long.toHexString(composeTintColor));
+        } catch (Throwable t) {
+            // Last resort packing
+            composeTintColor = ((long) TINT_CHARGING_BS_ARGB) << 32;
+            composeTintResolved = true;
+            log("resolveComposeTintColor fallback after error: " + t);
+        }
+    }
+
     private void reloadConfig(boolean force) {
         long now = System.currentTimeMillis();
         if (!force && now - lastConfigLoadMs < 2000L) {
@@ -139,46 +869,86 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         lastConfigLoadMs = now;
 
+        // Defaults
+        lockOnPluggedIn = true;
+        lockOnPower = true;
+        allowAodDuringBatterySaver = false;
+
         File file = new File(CONFIG_PATH);
-        if (!file.isFile()) {
-            // Defaults when Magisk service has not synced yet
-            lockOnPluggedIn = true;
-            lockOnPower = true;
-            return;
-        }
-
-        Map<String, String> map = new HashMap<>();
-        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty() || line.startsWith("#")) {
-                    continue;
+        if (file.isFile()) {
+            Map<String, String> map = new HashMap<>();
+            try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) {
+                        continue;
+                    }
+                    int eq = line.indexOf('=');
+                    if (eq <= 0) {
+                        continue;
+                    }
+                    map.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
                 }
-                int eq = line.indexOf('=');
-                if (eq <= 0) {
-                    continue;
+                lockOnPluggedIn = parseBool(map.get("lock_on_plugged_in"), true);
+                lockOnPower = parseBool(map.get("lock_on_power"), true);
+                allowAodDuringBatterySaver = parseBool(map.get("allow_aod_during_battery_saver"), false);
+            } catch (Throwable t) {
+                // SystemUI often cannot read /data/system; Settings.Secure is the fallback.
+                String msg = String.valueOf(t);
+                if (!msg.contains("EACCES") && !msg.contains("Permission denied")) {
+                    log("config read failed: " + t);
                 }
-                map.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
             }
-        } catch (Throwable t) {
-            log("config read failed: " + t);
-            return;
         }
 
-        lockOnPluggedIn = parseBool(map.get("lock_on_plugged_in"), true);
-        lockOnPower = parseBool(map.get("lock_on_power"), true);
+        // Settings.Secure wins when present (Settings UI / WebUI sync)
+        try {
+            Context ctx = null;
+            Object app = XposedHelpers.callStaticMethod(
+                    XposedHelpers.findClass("android.app.ActivityThread", null),
+                    "currentApplication");
+            if (app instanceof Context) {
+                ctx = (Context) app;
+            } else {
+                Object thread = XposedHelpers.callStaticMethod(
+                        XposedHelpers.findClass("android.app.ActivityThread", null),
+                        "currentActivityThread");
+                if (thread != null) {
+                    Object sys = XposedHelpers.callMethod(thread, "getSystemContext");
+                    if (sys instanceof Context) {
+                        ctx = (Context) sys;
+                    }
+                }
+            }
+            if (ctx != null) {
+                int v = Settings.Secure.getInt(
+                        ctx.getContentResolver(), SECURE_ALLOW_AOD_DURING_BS, -1);
+                if (v >= 0) {
+                    allowAodDuringBatterySaver = v == 1;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean parseBool(String value, boolean defaultValue) {
-        if (value == null || value.isEmpty()) {
+        if (value == null || value.isEmpty() || "-1".equals(value)) {
             return defaultValue;
         }
         return "true".equalsIgnoreCase(value) || "1".equals(value);
     }
 
     private static boolean containsPluggedInReason(Object[] args) {
-        return Arrays.asList(args).contains(REASON_STRING_PLUGGED_IN);
+        for (Object arg : args) {
+            if (REASON_STRING_PLUGGED_IN.equals(arg)) {
+                return true;
+            }
+            if (arg instanceof Integer && ((Integer) arg) == REASON_CODE_PLUGGED_IN) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isPowered(Object stateMachine) {

@@ -2,6 +2,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-${ROOT}/out}"
+# Resolve relative OUT_DIR before the staging subshell changes cwd.
+OUT_DIR="$(cd "$OUT_DIR" 2>/dev/null && pwd || true)"
+if [[ -z "$OUT_DIR" ]]; then
+  OUT_DIR="${ROOT}/out"
+  mkdir -p "$OUT_DIR"
+  OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+fi
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${HOME}/android/android-sdk}}"
 mkdir -p "$OUT_DIR" "$ROOT/xposed-dist"
 
