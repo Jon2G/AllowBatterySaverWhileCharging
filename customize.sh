@@ -24,11 +24,21 @@ STABLE_APK="/data/adb/modules/AllowBatterySaverWhileCharging/xposed/AllowBattery
 
 if [ -f "$APK" ]; then
     ui_print "- Installing LSPosed companion APK"
-    pm install -r "$APK" >/dev/null 2>&1 || pm install -r --user 0 "$APK" >/dev/null 2>&1
+    # Signature mismatch on upgrade (different CI/local keystores) makes pm install -r
+    # fail silently and leaves LSPosed pointing at a stale /data/app path. Uninstall first
+    # when replace fails, then install clean.
+    if ! pm install -r "$APK" >/dev/null 2>&1 && ! pm install -r --user 0 "$APK" >/dev/null 2>&1; then
+        ui_print "- APK replace failed (likely signature change); uninstalling old companion"
+        pm uninstall "$PKG" >/dev/null 2>&1 || true
+        pm install "$APK" >/dev/null 2>&1 || pm install --user 0 "$APK" >/dev/null 2>&1
+    fi
+    if ! pm path "$PKG" >/dev/null 2>&1; then
+        ui_print "! Companion APK install failed — enable manually after install"
+    fi
     mkdir -p "$(dirname "$STABLE_APK")"
     cp "$APK" "$STABLE_APK"
     chmod 644 "$STABLE_APK"
-    ui_print "- Enable in LSPosed → System Framework (or run scripts/enable-lsposed.sh), then reboot"
+    ui_print "- Enable in LSPosed → System Framework + Settings + SystemUI, then reboot"
 else
     ui_print "! Missing xposed APK in module zip"
 fi

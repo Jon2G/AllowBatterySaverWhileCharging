@@ -32,16 +32,18 @@ if [[ -z "${SRC}" ]]; then
   exit 1
 fi
 
-KS="${KEYSTORE_PATH:-$OUT_DIR/debug.keystore}"
+# Stable module keystore (committed). Do not generate a fresh debug key per build —
+# that breaks Magisk upgrades (pm install -r signature mismatch → LSPosed dead).
+KS="${KEYSTORE_PATH:-$ROOT/signing/module.keystore}"
 if [[ ! -f "$KS" ]]; then
-  keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US"
+  echo "Missing signing keystore at $KS" >&2
+  echo "Expected committed signing/module.keystore (or set KEYSTORE_PATH)." >&2
+  exit 1
 fi
 
-KS_PASS="${KEYSTORE_PASS:-android}"
-KEY_PASS="${KEY_PASS:-android}"
-KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
+KS_PASS="${KEYSTORE_PASS:-allowbswhilecharging}"
+KEY_PASS="${KEY_PASS:-allowbswhilecharging}"
+KEY_ALIAS="${KEY_ALIAS:-module}"
 
 ALIGNED="$OUT_DIR/aligned.apk"
 SIGNED="$OUT_DIR/AllowBatterySaverWhileCharging_xposed-signed.apk"

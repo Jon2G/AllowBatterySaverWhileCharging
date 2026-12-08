@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
+### Fixed
+- Stable signed companion APK across CI/local builds (prevents silent `pm install -r` failure and dead LSPosed hooks after upgrading Magisk zip)
+- Module installer uninstalls the old companion APK when signature replace fails
+
+### Notes
+- Upgrading from **v0.3.0** may uninstall/reinstall the LSPosed companion once (new signing key). Re-enable scopes if needed, then reboot.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
@@ -38,7 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent disable on plugged-in / on power (defaults on)
 - Module WebUI, icon, and flashable zip packaging
 
-[Unreleased]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.1.0

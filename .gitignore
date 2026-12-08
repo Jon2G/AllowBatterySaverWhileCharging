@@ -24,9 +24,10 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
+# Keystore files (module signing key is committed for reproducible Magisk upgrades)
 *.jks
 *.keystore
+!signing/module.keystore
 
 # Google Services (e.g. APIs or Firebase)
 google-services.json
