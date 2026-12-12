@@ -22,6 +22,7 @@ Manual off always wins; the module does not force Battery Saver back on until yo
 - Root: **KernelSU Next** (or Magisk)
 - **LSPosed** (e.g. Zygisk / ReZygisk + LSPosed) with scope:
   - **System Framework** (shown as recommended when the module’s `xposedscope` is read; legacy APK lists `android` for system_server)
+  - **Android Auto** (`com.google.android.projection.gearhead`) — unlocks Battery Saver in AA while connected
   - **Settings** (`com.android.settings`) — unlock Settings toggle while plugged in
   - **SystemUI** (`com.android.systemui`) — unlock Control Center / QS tile while plugged in
 - Tested target: Pixel 11 Pro XL (`kodiak`), Android 17
@@ -29,7 +30,7 @@ Manual off always wins; the module does not force Battery Saver back on until yo
 ## Install
 
 1. Build / flash the Magisk module zip (installs the LSPosed companion APK).
-2. Open **LSPosed** → enable **Allow Battery Saver While Charging** → scope **System Framework**, **Settings**, and **SystemUI** (or run `scripts/enable-lsposed.sh`).
+2. Open **LSPosed** → enable **Allow Battery Saver While Charging** → scope **System Framework**, **Settings**, **SystemUI**, and **Android Auto** (or run `scripts/enable-lsposed.sh`).
 3. Reboot.
 4. While charging: confirm Settings and QS Battery Saver toggles stay enabled; turn BS on and confirm it stays on.
 5. Optional: KernelSU module **WebUI** → check “Keep on until I turn Battery Saver off”.

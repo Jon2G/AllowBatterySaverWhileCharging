@@ -85,6 +85,58 @@ public class MainHook implements IXposedHookLoadPackage {
             hookSystemUiAodPowerSave(lpparam.classLoader);
             hookSystemUiBatteryTint(lpparam.classLoader);
             log("SystemUI hooks installed");
+            return;
+        }
+        if ("com.google.android.projection.gearhead".equals(pkg)) {
+            log("Hooking Android Auto (gearhead) BatteryManager charge APIs");
+            hookGearheadBatteryManager(lpparam.classLoader);
+            log("Android Auto hooks installed");
+        }
+    }
+
+    /**
+     * Android Auto greys Battery Saver while connected by reading public charge
+     * APIs (not BSSM). Fake unpowered only inside gearhead — no AA internals.
+     */
+    private void hookGearheadBatteryManager(ClassLoader cl) {
+        Class<?> bm = XposedHelpers.findClassIfExists("android.os.BatteryManager", cl);
+        if (bm == null) {
+            log("BatteryManager not found in gearhead");
+            return;
+        }
+        // BatteryManager.BATTERY_PROPERTY_STATUS / BATTERY_STATUS_DISCHARGING
+        final int batteryPropertyStatus = 6;
+        final int batteryStatusDischarging = 3;
+        try {
+            XposedBridge.hookAllMethods(bm, "isCharging", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    log("gearhead BatteryManager.isCharging → false");
+                    param.setResult(false);
+                }
+            });
+            log("hooked BatteryManager.isCharging → false (gearhead)");
+        } catch (Throwable t) {
+            log("BatteryManager.isCharging hook failed: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(bm, "getIntProperty", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof Integer)) {
+                        return;
+                    }
+                    int prop = (Integer) param.args[0];
+                    if (prop != batteryPropertyStatus) {
+                        return;
+                    }
+                    log("gearhead BatteryManager.getIntProperty(STATUS) → DISCHARGING");
+                    param.setResult(batteryStatusDischarging);
+                }
+            });
+            log("hooked BatteryManager.getIntProperty(STATUS) → DISCHARGING (gearhead)");
+        } catch (Throwable t) {
+            log("BatteryManager.getIntProperty hook failed: " + t);
         }
     }
 

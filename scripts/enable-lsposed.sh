@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Register the LSPosed module with System Framework + Settings + SystemUI.
+# Register the LSPosed module with System Framework + Settings + SystemUI + Android Auto.
 # Scope DB uses "system" for system_server injection; APK xposedscope uses "android" (legacy
 # naming) so the manager "Module recommended" list includes System Framework.
 # Prefer Magisk-stable APK under /data/adb/modules (available in Direct Boot before
@@ -31,6 +31,7 @@ sqlite3 "$OUT" "DELETE FROM scope WHERE module_pkg_name='$PKG';"
 sqlite3 "$OUT" "INSERT OR REPLACE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES ('$PKG', 'system', 0);"
 sqlite3 "$OUT" "INSERT OR REPLACE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES ('$PKG', 'com.android.settings', 0);"
 sqlite3 "$OUT" "INSERT OR REPLACE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES ('$PKG', 'com.android.systemui', 0);"
+sqlite3 "$OUT" "INSERT OR REPLACE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES ('$PKG', 'com.google.android.projection.gearhead', 0);"
 adb -s "$SERIAL" push "$OUT" /data/local/tmp/modules_config.db >/dev/null
 adb -s "$SERIAL" shell 'su -c "cp /data/local/tmp/modules_config.db /data/adb/lspd/config/modules_config.db; rm -f /data/adb/lspd/config/modules_config.db-wal /data/adb/lspd/config/modules_config.db-shm; chmod 666 /data/adb/lspd/config/modules_config.db"'
-echo "Enabled $PKG → $APK_PATH (system + Settings + SystemUI) on $SERIAL — reboot required"
+echo "Enabled $PKG → $APK_PATH (system + Settings + SystemUI + gearhead) on $SERIAL — reboot required"
