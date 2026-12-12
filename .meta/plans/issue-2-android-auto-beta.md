@@ -63,3 +63,9 @@ Battery Saver path rather than a general hook breakage.
 - [ ] Verified on the Pixel with the beta version recorded above.
 - [ ] Release published and issue #2 closed with a note asking to try the
       new release.
+
+## Actualización 2026-12-12 — confirmado por Jonathan
+
+- Settings/QS también están bloqueados conectado a Android Auto con la beta nueva. No es solo la UI de AA: el bloqueo volvió en todo el sistema.
+- Dirección: ampliar el scope (incluir `com.google.android.projection.gearhead` si hace falta) y/o reforzar el hook en `android`.
+- **Restricción clave: nada específico de versión.** Con AA_keyboard_unlock los hooks se rompían en cada release de Android Auto; evitar nombres ofuscados/internos de gearhead que cambien por versión. Preferir APIs públicas/estables del framework y hooks en system_server; si se toca gearhead, que sea por superficie estable (clases/métodos públicos o comportamiento observable), con degradación elegante si no se encuentra el objetivo.
