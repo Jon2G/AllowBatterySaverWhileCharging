@@ -22,7 +22,7 @@ Manual off always wins; the module does not force Battery Saver back on until yo
 - Root: **KernelSU Next** (or Magisk)
 - **LSPosed** (e.g. Zygisk / ReZygisk + LSPosed) with scope:
   - **System Framework** (shown as recommended when the module’s `xposedscope` is read; legacy APK lists `android` for system_server)
-  - **Android Auto** (`com.google.android.projection.gearhead`) — unlocks Battery Saver in AA while connected
+  - **Android Auto** (`com.google.android.projection.gearhead`) — unlocks Battery Saver in AA while connected (rewrites sticky battery `plugged`/`status` extras in gearhead)
   - **Settings** (`com.android.settings`) — unlock Settings toggle while plugged in
   - **SystemUI** (`com.android.systemui`) — unlock Control Center / QS tile while plugged in
 - Tested target: Pixel 11 Pro XL (`kodiak`), Android 17

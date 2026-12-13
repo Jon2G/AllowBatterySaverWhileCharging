@@ -65,6 +65,10 @@ public class MainHook implements IXposedHookLoadPackage {
     private Class<?> darkPowerSaveClass;
     private Class<?> lightPowerSaveClass;
 
+    /** Rate-limit gearhead Intent.getIntExtra rewrite logs. */
+    private volatile long lastGearheadPluggedLogMs = 0L;
+    private volatile long lastGearheadStatusLogMs = 0L;
+
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         String pkg = lpparam.packageName;
@@ -88,15 +92,19 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
         if ("com.google.android.projection.gearhead".equals(pkg)) {
-            log("Hooking Android Auto (gearhead) BatteryManager charge APIs");
+            log("Hooking Android Auto (gearhead) process=" + lpparam.processName
+                    + " package=" + lpparam.packageName);
             hookGearheadBatteryManager(lpparam.classLoader);
-            log("Android Auto hooks installed");
+            hookGearheadBatteryChangedIntent(lpparam.classLoader);
+            log("Android Auto hooks installed process=" + lpparam.processName);
         }
     }
 
     /**
-     * Android Auto greys Battery Saver while connected by reading public charge
-     * APIs (not BSSM). Fake unpowered only inside gearhead — no AA internals.
+     * Android Auto greys Battery Saver while connected by reading charge state.
+     * v0.3.5: BatteryManager fakes alone were insufficient (AA prefers sticky
+     * ACTION_BATTERY_CHANGED). Keep BM fakes; rewrite plugged/status extras.
+     * Public framework APIs only — no gearhead internals.
      */
     private void hookGearheadBatteryManager(ClassLoader cl) {
         Class<?> bm = XposedHelpers.findClassIfExists("android.os.BatteryManager", cl);
@@ -137,6 +145,58 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hooked BatteryManager.getIntProperty(STATUS) → DISCHARGING (gearhead)");
         } catch (Throwable t) {
             log("BatteryManager.getIntProperty hook failed: " + t);
+        }
+    }
+
+    /** Rewrite sticky battery extras so AA sees unplugged / discharging. */
+    private void hookGearheadBatteryChangedIntent(ClassLoader cl) {
+        Class<?> intentClass = XposedHelpers.findClassIfExists("android.content.Intent", cl);
+        if (intentClass == null) {
+            log("Intent not found in gearhead");
+            return;
+        }
+        final String actionBatteryChanged = "android.intent.action.BATTERY_CHANGED";
+        final String extraPlugged = "plugged";
+        final String extraStatus = "status";
+        // BatteryManager.BATTERY_STATUS_DISCHARGING
+        final int batteryStatusDischarging = 3;
+        try {
+            XposedBridge.hookAllMethods(intentClass, "getIntExtra", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof String)) {
+                        return;
+                    }
+                    Object thisIntent = param.thisObject;
+                    String action;
+                    try {
+                        action = (String) XposedHelpers.callMethod(thisIntent, "getAction");
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (!actionBatteryChanged.equals(action)) {
+                        return;
+                    }
+                    String name = (String) param.args[0];
+                    long now = System.currentTimeMillis();
+                    if (extraPlugged.equals(name)) {
+                        if (now - lastGearheadPluggedLogMs > 5000L) {
+                            lastGearheadPluggedLogMs = now;
+                            log("gearhead Intent.getIntExtra(plugged) → 0");
+                        }
+                        param.setResult(0);
+                    } else if (extraStatus.equals(name)) {
+                        if (now - lastGearheadStatusLogMs > 5000L) {
+                            lastGearheadStatusLogMs = now;
+                            log("gearhead Intent.getIntExtra(status) → DISCHARGING");
+                        }
+                        param.setResult(batteryStatusDischarging);
+                    }
+                }
+            });
+            log("hooked Intent.getIntExtra for ACTION_BATTERY_CHANGED (gearhead)");
+        } catch (Throwable t) {
+            log("Intent.getIntExtra hook failed: " + t);
         }
     }
 

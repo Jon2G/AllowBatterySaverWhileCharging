@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-13
+
+### Fixed
+- Android Auto Battery Saver unlock: rewrite sticky `ACTION_BATTERY_CHANGED` `plugged`/`status` extras in gearhead (v0.3.5 `BatteryManager.isCharging` alone was unused by AA) ([#2](https://github.com/Jon2G/AllowBatterySaverWhileCharging/issues/2))
+- Persist Android Auto in LSPosed scope across reboot (`UpdateLspdApkPath` was wiping gearhead on every boot)
+
 ## [0.3.5] - 2026-12-12
 
 ### Fixed
-- Android Auto Battery Saver no longer greys out while connected — fake public `BatteryManager.isCharging` / status in gearhead only ([#2](https://github.com/Jon2G/AllowBatterySaverWhileCharging/issues/2))
+- Android Auto Battery Saver gearhead scope + `BatteryManager` charge fakes ([#2](https://github.com/Jon2G/AllowBatterySaverWhileCharging/issues/2)) — insufficient alone; superseded by 0.3.6 sticky-intent rewrite
 
 ### Changed
 - LSPosed scope now includes Android Auto (`com.google.android.projection.gearhead`)
@@ -73,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent disable on plugged-in / on power (defaults on)
 - Module WebUI, icon, and flashable zip packaging
 
-[Unreleased]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.6
 [0.3.5]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.5
 [0.3.4]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Jon2G/AllowBatterySaverWhileCharging/releases/tag/v0.3.3

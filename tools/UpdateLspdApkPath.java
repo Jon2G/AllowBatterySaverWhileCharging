@@ -39,6 +39,9 @@ public class UpdateLspdApkPath {
             db.execSQL(
                     "INSERT OR REPLACE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES (?, 'com.android.systemui', 0)",
                     new Object[]{pkg});
+            db.execSQL(
+                    "INSERT OR REPLACE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES (?, 'com.google.android.projection.gearhead', 0)",
+                    new Object[]{pkg});
             System.out.println("updated " + pkg + " -> " + apk);
         } finally {
             db.close();
